@@ -58,6 +58,7 @@ struct SessionConfig {
     ::allplay::StatusSource     vehicleStatus;
     ::allplay::ProjectionServices projectionServices;
     std::shared_ptr<::allplay::ParkVideo> parkVideo;
+    std::function<void()>       onHostUiRequested;    ///< OEM icon tap (requestUI) notification
     int                         width = 1280;         ///< negotiated resolution
     int                         height = 720;
 };
@@ -169,6 +170,7 @@ private:
     ::allplay::ProjectionServices projectionServices_;
     std::unique_ptr<::allplay::IapProjection> locationLink_;
     ::allplay::ParkProtocol park_;
+    std::function<void()> hostUiCallback_;
 
     std::unique_ptr<core::IUdpSocket> ntpSock_;
     std::thread       ntpThread_;

@@ -1,8 +1,10 @@
 #include "airplay/info.h"
 
+#include "airplay/oem_icon.h"
 #include "bplist/bplist.h"
 
 #include <cstdio>
+#include <vector>
 
 namespace core::airplay {
 
@@ -227,7 +229,14 @@ std::vector<uint8_t> buildInfoPlist(const DeviceInfo& info, const VideoPlaybackO
         {"pk",            str(info.pkHex)},
         {"srcvers",       str(kSourceVersion)},
         {"protovers",     str(kProtoVersion)},
-        {"oemIconVisible",      boolean(false)},
+        {"oemIconVisible",      boolean(true)},
+        {"oemIconLabel",        str("AllPlay")},
+        {"oemIcons", array({dict({
+            {"imageData", data(std::vector<uint8_t>(kOemIconPng, kOemIconPng + kOemIconSize))},
+            {"widthPixels",  u(kOemIconWidth)},
+            {"heightPixels", u(kOemIconHeight)},
+            {"prerendered",  boolean(true)},
+        })})},
         {"rightHandDrive",      boolean(info.readRightHandDrive && info.readRightHandDrive())},
         {"keepAliveLowPower",   boolean(false)},
         {"keepAliveSendStatsAsBody", boolean(false)},

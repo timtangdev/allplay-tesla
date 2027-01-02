@@ -83,6 +83,9 @@ public:
     // Callback runs under mu_ and must only enqueue, never write to this channel.
     using IapReceiver = std::function<void(const std::vector<uint8_t>&)>;
     void setIapReceiver(IapReceiver receiver);
+    /// Called when the phone sends a requestUI command (tapping the OEM home icon).
+    using HostUiReceiver = std::function<void()>;
+    void setHostUiReceiver(HostUiReceiver receiver);
 
 private:
     void run();   // accept + read side (decrypt + parse + send 200 ACK)
@@ -113,6 +116,7 @@ private:
     mutable std::mutex mu_; // protects the active event connection and generation
     uint64_t generation_ = 0;
     IapReceiver iapReceiver_;
+    HostUiReceiver hostUiReceiver_;
     // Only the latest permission notice is eligible for resynchronization.
     struct { uint64_t seq = 0; int allowed = -1, reply = 0; } videoNotice_;
     struct EventCounts {

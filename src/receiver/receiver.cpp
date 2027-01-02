@@ -24,11 +24,15 @@
 #include "video_metrics.h"
 #include "media/ffmpeg_decoder.h"
 #include "posix/posix.h"
+#include "../common/layout_protocol.h"
 extern "C" {
 #include <libswscale/swscale.h>
+#include <X11/Xlib.h>
+#include <X11/Xatom.h>
 }
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -771,6 +775,24 @@ int receive([[maybe_unused]] const char* state, bool service) {
     };
 #endif
     cfg.enableAvahi = false;
+    // Tapping the OEM ("Tesla") icon on the CarPlay home screen produces a
+    // requestUI command on the event channel. Notify the viewer over X11 so it
+    // opens the AllPlay settings panel.
+    cfg.onHostUiRequested = [] {
+        static std::atomic<unsigned long> seq{0};
+        Display *d = XOpenDisplay(nullptr);
+        if (!d) {
+            std::fputs("AllPlay OEM tap: XOpenDisplay failed\n", stderr);
+            return;
+        }
+        unsigned long value = ++seq;
+        Atom atom = XInternAtom(d, ALLPLAY_SETTINGS_REQUEST_ATOM, False);
+        XChangeProperty(d, DefaultRootWindow(d), atom, XA_CARDINAL, 32,
+                        PropModeReplace, reinterpret_cast<const unsigned char *>(&value), 1);
+        XFlush(d);
+        XCloseDisplay(d);
+        std::fprintf(stderr, "AllPlay OEM tap: request settings seq=%lu\n", value);
+    };
     cfg.video = &video;
     cfg.audio = audio.get();
     const char* mic = std::getenv("ALLPLAY_MIC");

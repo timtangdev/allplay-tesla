@@ -1,0 +1,54 @@
+# Builds this branch for CN firmware 2026.26.300.12 (AMD).
+# The package never contains MFi files: they are added on the car.
+name: build-300.12
+on:
+  push:
+    branches: ['build-**']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  QT_DEB: libqt4-dev_4.8.7+dfsg-18+deb10u1_amd64.deb
+  QT_SHA256: 8025072635c02e53c828cae95be31603fe154bc4734e11fb54f7a5dcba88b9e2
+  PROFILE: -DALLPLAY_QTCAR_PROFILE=2026.26.300.12
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Qt 4.8.7 headers from the Debian archive
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/qt.deb" "https://archive.debian.org/debian/pool/main/q/qt4-x11/$QT_DEB"
+          echo "$QT_SHA256  $RUNNER_TEMP/qt.deb" | sha256sum -c
+          dpkg-deb -x "$RUNNER_TEMP/qt.deb" "$RUNNER_TEMP/qt"
+          echo "QT4_INCLUDE=$RUNNER_TEMP/qt/usr/include/qt4" >> "$GITHUB_ENV"
+      - run: ./scripts/build-ffmpeg.sh --docker --jobs "$(nproc)"
+      - run: ./scripts/build.sh --docker --jobs "$(nproc)" "$PROFILE"
+      - name: Package
+        run: |
+          mkdir -p dist
+          docker run --rm --platform linux/amd64 --network none \
+            -v "$PWD:/src:ro" -v "$PWD/build/release:/build" -v "$PWD/dist:/dist" \
+            --user "$(id -u):$(id -g)" local/allplay-tesla:native \
+            cmake --install /build --prefix /dist/allplay-tesla
+          test ! -e dist/allplay-tesla/identity/identity.pk8
+          (cd dist/allplay-tesla && find . -type f -exec sha256sum {} +) > dist/SHA256SUMS
+          tar -C dist -czf allplay-tesla-300.12.tar.gz allplay-tesla SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: allplay-tesla-300.12.tar.gz
+          if-no-files-found: error
+  # Runs next to the build, so a package can exist before the tests pass.
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Qt 4.8.7 headers from the Debian archive
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/qt.deb" "https://archive.debian.org/debian/pool/main/q/qt4-x11/$QT_DEB"
+          echo "$QT_SHA256  $RUNNER_TEMP/qt.deb" | sha256sum -c
+          dpkg-deb -x "$RUNNER_TEMP/qt.deb" "$RUNNER_TEMP/qt"
+          echo "QT4_INCLUDE=$RUNNER_TEMP/qt/usr/include/qt4" >> "$GITHUB_ENV"
+      - run: ./scripts/build-ffmpeg.sh --docker --jobs "$(nproc)"
+      - run: ./scripts/build.sh --docker --test --jobs "$(nproc)" "$PROFILE"

@@ -57,6 +57,7 @@ struct ReceiverConfig {
     ::allplay::ProjectionServices projectionServices;
     std::shared_ptr<::allplay::ParkVideo> parkVideo;
     int         splitWidth = 0, splitHeight = 0;  ///< Optional second view area at (0, 0).
+    std::function<void()> onHostUiRequested;      ///< OEM icon tap (requestUI) notification
 };
 
 class Receiver {

@@ -27,6 +27,7 @@
 #include "qtcar_touch.h"
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <dlfcn.h>
 
 class VizClient : public QObject {
@@ -203,6 +204,8 @@ class LayoutController final : public QObject {
     Display *d = nullptr;
     Atom request, layout, lastLayout, restoreSettings, fixedSizeSetting;
     Atom otaSwitch, otaStatus, geofenceSwitch, viewerSelection;
+    Atom speedAtom = None;
+    int lastSpeed = -2;
     unsigned long lastOtaStatus[5] = {~0UL};
     QSize publishedSize;
     unsigned publishedFlags = 0;
@@ -553,6 +556,7 @@ class LayoutController final : public QObject {
         lastLayout = XInternAtom(d, ALLPLAY_LAST_LAYOUT_ATOM, False);
         restoreSettings = XInternAtom(d, ALLPLAY_RESTORE_ATOM, False);
         fixedSizeSetting = XInternAtom(d, ALLPLAY_FIXED_SIZE_ATOM, False);
+        speedAtom = XInternAtom(d, ALLPLAY_SPEED_ATOM, False);
         XSelectInput(d, DefaultRootWindow(d), PropertyChangeMask);
         readPreferences();
         unsigned long saved;
@@ -1075,6 +1079,29 @@ class LayoutController final : public QObject {
         publishedFlags = flags;
     }
 
+    // Publish live vehicle speed to the viewer as the X11 root property
+    // _ALLPLAY_SPEED_V1 (CARDINAL/32, km/h). QtCar's VAPI_vehicleSpeed is mph.
+    void publishVehicleInfo() {
+        if (!d || !speedAtom) return;
+        const QVariant speedValue = readQtCarValue("VAPI_vehicleSpeed");
+        bool valid = false;
+        const double mph = speedValue.toDouble(&valid);
+        int kmh = -1;
+        if (valid && std::isfinite(mph) && std::fabs(mph) < 250.0)
+            kmh = static_cast<int>(std::fabs(mph) * 1.609344 + 0.5);
+        if (kmh != lastSpeed) {
+            lastSpeed = kmh;
+            if (kmh >= 0) {
+                const unsigned long value = static_cast<unsigned long>(kmh);
+                XChangeProperty(d, DefaultRootWindow(d), speedAtom, XA_CARDINAL, 32,
+                                PropModeReplace, reinterpret_cast<const unsigned char *>(&value), 1);
+            } else {
+                XDeleteProperty(d, DefaultRootWindow(d), speedAtom);
+            }
+            XFlush(d);
+        }
+    }
+
     void timerEvent(QTimerEvent *event) override {
         refresh.stop();
         if (applying) return;
@@ -1085,6 +1112,7 @@ class LayoutController final : public QObject {
             wifiResume.sync(restoring, restoring ? booleanFlag("LINK_wifiUserSelectedEnabled") : -1);
         }
         if (firstPass && !bind()) return;
+        publishVehicleInfo();
         QPointer<QObject> guard(this);
         applying = true;
         checkUpdatePrompt();

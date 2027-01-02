@@ -1,0 +1,43 @@
+{
+  "schema": "plaidbox-tbpack/v1",
+  "name": "AllPlay",
+  "cards": [
+    {
+      "title": "AllPlay 无线 CarPlay",
+      "id": "allplay_start",
+      "group": "系统与服务",
+      "description": "不确定哪里有问题时，先点「检查状态」，任何挡位都能用，结果显示在页面下方的输出区。「重新连接手机」不重启屏幕，「启动 / 恢复」会让中控屏重启一次，这两个要在 P 挡使用。",
+      "require_park": false,
+      "show_persist": false,
+      "persist_enabled": false,
+      "status_cmd": "[ -f /home/thirdparty/allplay/allplay_card.sh ] && exec sh /home/thirdparty/allplay/allplay_card.sh status\necho \"gray|未安装|需要从电脑重新安装\"",
+      "params": [],
+      "actions": [
+        {
+          "id": "check",
+          "label": "检查状态",
+          "style": "primary",
+          "confirm": "",
+          "require_park": false,
+          "cmd": "[ -f /home/thirdparty/allplay/allplay_card.sh ] || { echo \"车上缺少 AllPlay 脚本，需要从电脑重新安装\"; exit 1; }\nexec sh /home/thirdparty/allplay/allplay_card.sh check"
+        },
+        {
+          "id": "reconnect",
+          "label": "重新连接手机",
+          "style": "default",
+          "confirm": "重新连接手机？CarPlay 会中断约半分钟，屏幕不会重启。",
+          "require_park": true,
+          "cmd": "[ -f /home/thirdparty/allplay/allplay_card.sh ] || { echo \"车上缺少 AllPlay 脚本，需要从电脑重新安装\"; exit 1; }\nexec sh /home/thirdparty/allplay/allplay_card.sh reconnect"
+        },
+        {
+          "id": "start",
+          "label": "启动 / 恢复",
+          "style": "default",
+          "confirm": "启动或恢复 AllPlay？中控屏会重启一次，CarPlay 会短暂中断。",
+          "require_park": true,
+          "cmd": "[ -f /home/thirdparty/allplay/allplay_card.sh ] || { echo \"车上缺少 AllPlay 脚本，需要从电脑重新安装\"; exit 1; }\nexec sh /home/thirdparty/allplay/allplay_card.sh start"
+        }
+      ]
+    }
+  ]
+}

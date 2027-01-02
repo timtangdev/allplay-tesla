@@ -24,6 +24,23 @@ enum {
 // The offscreen viewer owns this selection. Only that window receives the
 // format-32 ClientMessages [phase | slot bit, local x, local y, width, height].
 #define ALLPLAY_TOUCH_ATOM "_ALLPLAY_TOUCH_V1"
+// Live vehicle telemetry published by AllPlayView for the viewer's HUD:
+// SPEED is CARDINAL/32 km/h (deleted when invalid); TRACK is UTF8_STRING
+// with "title\nartist\nart_url" (art_url optional, http(s) only).
+#define ALLPLAY_SPEED_ATOM "_ALLPLAY_SPEED_V1"
+// Viewer-owned preference: CARDINAL/32, 1 shows the km/h HUD, 0 hides it.
+// Missing means on, preserving the original appearance on a fresh session.
+#define ALLPLAY_SPEED_HUD_ATOM "_ALLPLAY_SPEED_HUD_V1"
+// Viewer-owned preference: CARDINAL/32, 1 shows the settings entry on the
+// CarPlay status bar, 0 hides it. Missing means on, preserving original UI.
+#define ALLPLAY_STATUS_SETTINGS_ATOM "_ALLPLAY_STATUS_SETTINGS_V1"
+// Viewer-owned preference: CARDINAL/32, 1 shows the "设置" / "全屏" labels
+// on the CarPlay status bar, 0 hides the text while keeping the icons.
+// Missing means on, preserving original UI.
+#define ALLPLAY_STATUS_TEXT_ATOM "_ALLPLAY_STATUS_TEXT_V1"
+// Receiver -> viewer: tapping the CarPlay OEM ("Tesla") icon sends requestUI;
+// the receiver increments this root CARDINAL so the viewer opens AllPlay settings.
+#define ALLPLAY_SETTINGS_REQUEST_ATOM "_ALLPLAY_SETTINGS_REQUEST_V1"
 enum {
     ALLPLAY_DOWN = 1, ALLPLAY_MOVE, ALLPLAY_UP, ALLPLAY_CANCEL,
     ALLPLAY_SECOND = 0x100,

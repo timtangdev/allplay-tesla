@@ -22,6 +22,8 @@ typedef enum {
     SETTINGS_SIM_SHARE_ON, SETTINGS_SIM_SHARE_OFF,
     SETTINGS_FIXED_SIZE,
     SETTINGS_AUTO_RESTORE, SETTINGS_GEOFENCE, SETTINGS_DELAY_DECREASE, SETTINGS_DELAY_INCREASE,
+    SETTINGS_SPEED_HUD, SETTINGS_STATUS_SETTINGS, SETTINGS_STATUS_TEXT,
+    SETTINGS_TAB_CARPLAY, SETTINGS_TAB_WINDOW, SETTINGS_TAB_VEHICLE,
     SETTINGS_SCROLL,
     // Each row has its own press/release target.
     SETTINGS_CONNECT, SETTINGS_FORGET = SETTINGS_CONNECT + SETTINGS_ROWS,
@@ -41,7 +43,8 @@ typedef struct {
 
 typedef struct {
     bool open, native, show_stats, status_page;
-    bool fixed_size, auto_restore, geofence;
+    int tab; // 0: CarPlay settings, 1: window layout, 2: vehicle settings
+    bool fixed_size, auto_restore, geofence, speed_hud, status_settings, status_text;
     unsigned restore_seconds;
     int scroll_y;
     SettingsSwitch bluetooth, hotspot;

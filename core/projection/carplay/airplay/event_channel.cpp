@@ -461,6 +461,7 @@ void EventChannel::run()
 
             std::vector<RtspRequest> msgs;
             parseMessages(plain_, &msgs);
+            bool hostUi = false;
             for (const auto& m : msgs) {
                 // Responses must never generate another ACK. Ignore unrelated or superseded commands.
                 if (m.method.rfind("RTSP/", 0) == 0 || m.method.rfind("HTTP/", 0) == 0) {
@@ -475,16 +476,32 @@ void EventChannel::run()
                     if (type == "iAPSendMessage" && iapReceiver_) {
                         const auto params = bplist::dictGet(root, "params");
                         iapReceiver_(bplist::dataOf(bplist::dictGet(params, "data")));
+                    } else if (type == "requestUI") {
+                        // The iPhone sends this when the OEM/return icon on the CarPlay home
+                        // screen is tapped. Open the AllPlay settings panel on the head unit.
+                        hostUi = true;
+                        const auto params = bplist::dictGet(root, "params");
+                        LOG_INFO("Event channel received requestUI url=%s",
+                                 bplist::strOf(bplist::dictGet(params, "url")).c_str());
                     }
                     LOG_INFO("Event channel received command type=%s body=%zu",
                              type == "iAPSendMessage" ? "iAPSendMessage" :
-                             type == "forceKeyFrame" ? "forceKeyFrame" : "other", m.body.size());
+                             type == "forceKeyFrame" ? "forceKeyFrame" :
+                             type == "requestUI" ? "requestUI" : "other", m.body.size());
                 } else {
                     LOG_INFO("Event channel received request body=%zu", m.body.size());
                 }
                 // Even ACKs are only enqueued: the read thread must never stall here because the peer is not reading,
                 // otherwise the entire channel (including touch) stops.
                 submit(ackFor(m), false);
+            }
+            if (hostUi) {
+                HostUiReceiver cb;
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    cb = hostUiReceiver_;
+                }
+                if (cb) cb();
             }
         }
 
@@ -504,6 +521,12 @@ void EventChannel::setIapReceiver(IapReceiver receiver)
 {
     std::lock_guard<std::mutex> lk(mu_);
     iapReceiver_ = std::move(receiver);
+}
+
+void EventChannel::setHostUiReceiver(HostUiReceiver receiver)
+{
+    std::lock_guard<std::mutex> lk(mu_);
+    hostUiReceiver_ = std::move(receiver);
 }
 
 uint64_t EventChannel::controlsGeneration() const

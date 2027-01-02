@@ -27,6 +27,7 @@
 #ifdef ALLPLAY_PRESENT_CLOCK
 #include "present_clock.h"
 #endif
+#include "drive_hud.h"
 
 enum { DOWN = ALLPLAY_DOWN, MOVE = ALLPLAY_MOVE, UP = ALLPLAY_UP, CANCEL = ALLPLAY_CANCEL };
 enum { NARROW = CARPLAY_NARROW, WIDE = CARPLAY_WIDE, BESIDE_PANEL = 1816,
@@ -58,6 +59,7 @@ typedef struct {
     Window win;
     Pixmap frame;
     Picture source, target, back;
+    Pixmap back_pixmap;
     XImage *image;
     GC gc;
     Size video, window;
@@ -81,10 +83,14 @@ typedef struct {
     CarplayDecoder decoder;
     CarplayCodec codec;
     StatsHud hud;
+    DriveHud drive;
     ParkOverlay park;
     bool pacing_off;
     Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom, geofence_atom;
+    Atom speed_hud_atom, status_settings_atom, status_text_atom;
     Atom ota_atom, ota_status_atom;
+    Atom settings_request_atom;
+    unsigned long last_settings_request;
     int64_t next_ota_read;
     unsigned long ota_report[3];
     enum { NO_CONTROL, HANDLE, LOCK, EDGE } control;
@@ -214,7 +220,12 @@ static Picture rgb_picture(const View *v, int w, int h) {
 static void layout(View *v, Size size, bool resize) {
     if (v->allplay && (!v->back || size.w != v->window.w || size.h != v->window.h)) {
         if (v->back) XRenderFreePicture(v->d, v->back);
-        v->back = rgb_picture(v, size.w, size.h);
+        if (v->back_pixmap) XFreePixmap(v->d, v->back_pixmap);
+        // Keep the backing pixmap id: the speed HUD samples this composed
+        // frame for theme detection (the X window is redirected off screen).
+        XRenderPictFormat *fmt = XRenderFindVisualFormat(v->d, DefaultVisual(v->d, DefaultScreen(v->d)));
+        v->back_pixmap = XCreatePixmap(v->d, v->win, size.w, size.h, fmt->depth);
+        v->back = XRenderCreatePicture(v->d, v->back_pixmap, fmt, 0, NULL);
     }
     v->window = size;
     Rect src = source_area(v);
@@ -454,6 +465,32 @@ static void present_hud(View *v, bool full) {
     if (!full) submit_region(v, x, HUD_MARGIN, HUD_WIDTH, HUD_HEIGHT);
 }
 
+// Like the statistics panel, a speed change between two video frames only
+// repaints its own area from a saved crop. A paused map must not show an old
+// speed, and the phone's shared pixmap may be in use at that moment.
+static void present_speed(View *v, bool full) {
+    DriveHud *h = &v->drive;
+    if (!v->settings.speed_hud || v->settings.status_page || v->settings.open || v->park.mode ||
+        !v->allplay || !v->mapped || !v->ready || v->area_deadline || v->swap || v->await_remap_frame ||
+        v->window.w < DRIVE_SPEED_X + DRIVE_SPEED_W || content_height(v) < DRIVE_SPEED_Y + DRIVE_SPEED_H)
+        return;
+    drive_hud_poll(h, v->back_pixmap, v->window.w, v->window.h);
+    if (full) {
+        if (!h->underlay) h->underlay = rgb_picture(v, DRIVE_SPEED_W, DRIVE_SPEED_H);
+        XRenderComposite(v->d, PictOpSrc, v->back, None, h->underlay, DRIVE_SPEED_X, DRIVE_SPEED_Y,
+                         0, 0, 0, 0, DRIVE_SPEED_W, DRIVE_SPEED_H);
+    } else {
+        if (!h->underlay) return;
+        XRenderComposite(v->d, PictOpSrc, h->underlay, None, v->back, 0, 0, 0, 0,
+                         DRIVE_SPEED_X, DRIVE_SPEED_Y, DRIVE_SPEED_W, DRIVE_SPEED_H);
+    }
+    const Picture speed = drive_hud_speed_picture(h);
+    if (speed)
+        XRenderComposite(v->d, PictOpOver, speed, None, v->back, 0, 0, 0, 0,
+                         DRIVE_SPEED_X, DRIVE_SPEED_Y, DRIVE_SPEED_W, DRIVE_SPEED_H);
+    if (!full) submit_region(v, DRIVE_SPEED_X, DRIVE_SPEED_Y, DRIVE_SPEED_W, DRIVE_SPEED_H);
+}
+
 static bool park_is_visible(const View *v);
 static void park_present(View *v);
 
@@ -479,6 +516,7 @@ static void present(View *v) {
         fill_background(v, 0, r.y, r.x, r.h);
         fill_background(v, r.x + r.w, r.y, w - r.x - r.w, r.h);
         compose_toolbar(v);
+        present_speed(v, true);
         present_hud(v, true);
         submit_region(v, 0, 0, w, h);
     }
@@ -867,6 +905,9 @@ static bool settings_touch(View *v, int phase, long x, long y) {
         const bool auto_restore = v->settings.auto_restore;
         const unsigned seconds = v->settings.restore_seconds;
         const bool geofence = v->settings.geofence;
+        const bool speed_hud = v->settings.speed_hud;
+        const bool status_settings = v->settings.status_settings;
+        const bool status_text = v->settings.status_text;
         settings_activate(&v->settings, hit);
         if (v->fixed_size_atom && fixed_size != v->settings.fixed_size) {
             const unsigned long value = v->settings.fixed_size;
@@ -884,6 +925,24 @@ static bool settings_touch(View *v, int phase, long x, long y) {
         if (v->geofence_atom && geofence != v->settings.geofence) {
             const unsigned long value = v->settings.geofence;
             XChangeProperty(v->d, DefaultRootWindow(v->d), v->geofence_atom, XA_CARDINAL,
+                            32, PropModeReplace, (const unsigned char *)&value, 1);
+            XFlush(v->d);
+        }
+        if (v->speed_hud_atom && speed_hud != v->settings.speed_hud) {
+            const unsigned long value = v->settings.speed_hud;
+            XChangeProperty(v->d, DefaultRootWindow(v->d), v->speed_hud_atom, XA_CARDINAL,
+                            32, PropModeReplace, (const unsigned char *)&value, 1);
+            XFlush(v->d);
+        }
+        if (v->status_settings_atom && status_settings != v->settings.status_settings) {
+            const unsigned long value = v->settings.status_settings;
+            XChangeProperty(v->d, DefaultRootWindow(v->d), v->status_settings_atom, XA_CARDINAL,
+                            32, PropModeReplace, (const unsigned char *)&value, 1);
+            XFlush(v->d);
+        }
+        if (v->status_text_atom && status_text != v->settings.status_text) {
+            const unsigned long value = v->settings.status_text;
+            XChangeProperty(v->d, DefaultRootWindow(v->d), v->status_text_atom, XA_CARDINAL,
                             32, PropModeReplace, (const unsigned char *)&value, 1);
             XFlush(v->d);
         }
@@ -1062,6 +1121,31 @@ static bool report_present(View *v, bool timed, bool fresh, int64_t arrival) {
     return !hidden;
 }
 
+// The receiver writes ALLPLAY_SETTINGS_REQUEST_ATOM when the OEM ("Tesla")
+// icon is tapped on the CarPlay home screen. Open the AllPlay settings overlay.
+static void oem_settings_request(View *v) {
+    Atom actual = None;
+    int fmt = 0;
+    unsigned long n = 0, rem = 0;
+    unsigned char *data = NULL;
+    if (XGetWindowProperty(v->d, DefaultRootWindow(v->d), v->settings_request_atom,
+                           0, 1, True, XA_CARDINAL, &actual, &fmt, &n, &rem, &data) != Success ||
+        !data || fmt != 32 || n != 1) {
+        if (data) XFree(data);
+        return;
+    }
+    unsigned long seq = ((unsigned long *)data)[0];
+    XFree(data);
+    if (seq == v->last_settings_request) return;
+    v->last_settings_request = seq;
+    fprintf(stderr, "[AllPlayOem] requestUI seq=%lu open settings\n", seq);
+    if (!v->settings.open) {
+        settings_activate(&v->settings, SETTINGS_OPEN);
+        update_overlay(v);
+        present(v);
+    }
+}
+
 static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
     Display *d = v->d;
     Atom direct = v->qtcar_native ? XInternAtom(d, "_ALLPLAY_FRAME_V1", False) : None;
@@ -1088,6 +1172,9 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
                 if (v->dynamic && ev.xproperty.atom == v->layout_atom) read_layout(v, false);
                 if (v->qtcar_native && ev.xproperty.atom == v->layout_atom) read_native_layout(v, false);
                 if (v->ota_status_atom && ev.xproperty.atom == v->ota_status_atom) log_ota_status(v);
+                if (v->settings_request_atom && ev.xproperty.atom == v->settings_request_atom)
+                    oem_settings_request(v);
+                if (v->drive.d && ev.xproperty.atom == v->drive.speed_atom) present_speed(v, false);
                 break;
             case Expose:
                 if (ev.xexpose.count == 0) present(v);
@@ -1372,7 +1459,8 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
 }
 
 int main(int argc, char **argv) {
-    View v = {.video = {1280, 720}, .window = {1180, 980}, .demo = true, .heartbeat = -1};
+    View v = {.video = {1280, 720}, .window = {1180, 980}, .demo = true, .heartbeat = -1,
+              .settings = {.speed_hud = true, .status_settings = true, .status_text = true}};
     Window parent = None;
     bool offscreen = false, standalone = false;
     for (int i = 1; i < argc; ++i) {
@@ -1526,6 +1614,12 @@ int main(int argc, char **argv) {
         v.settings.restore_seconds = restore.seconds;
         v.geofence_atom = XInternAtom(d, ALLPLAY_GEOFENCE_ATOM, False);
         v.settings.geofence = allplay_read_geofence(d, v.geofence_atom);
+        v.speed_hud_atom = XInternAtom(d, ALLPLAY_SPEED_HUD_ATOM, False);
+        v.settings.speed_hud = allplay_read_speed_hud(d, v.speed_hud_atom);
+        v.status_settings_atom = XInternAtom(d, ALLPLAY_STATUS_SETTINGS_ATOM, False);
+        v.settings.status_settings = allplay_read_status_settings(d, v.status_settings_atom);
+        v.status_text_atom = XInternAtom(d, ALLPLAY_STATUS_TEXT_ATOM, False);
+        v.settings.status_text = allplay_read_status_text(d, v.status_text_atom);
     }
     XMapWindow(d, v.win);
     if (standalone || v.qtcar_native) {
@@ -1536,6 +1630,7 @@ int main(int argc, char **argv) {
         }
     }
     layout(&v, v.window, false);
+    drive_hud_open(&v.drive, d);
     if (v.dynamic) {
         v.layout_atom = XInternAtom(d, "_QEMU_CARPLAY_LAYOUT", False);
         v.request_atom = XInternAtom(d, "_QEMU_CARPLAY_REQUEST", False);
@@ -1549,6 +1644,7 @@ int main(int argc, char **argv) {
             XSetSelectionOwner(d, v.touch_atom, v.win, CurrentTime);
             v.ota_atom = XInternAtom(d, ALLPLAY_OTA_ATOM, False);
             v.ota_status_atom = XInternAtom(d, ALLPLAY_OTA_STATUS_ATOM, False);
+            v.settings_request_atom = XInternAtom(d, ALLPLAY_SETTINGS_REQUEST_ATOM, False);
             fputs("[AllPlayOTA] viewer ready, awaiting status bar\n", stderr);
             v.layout_atom = XInternAtom(d, ALLPLAY_LAYOUT_ATOM, False);
             v.request_atom = XInternAtom(d, ALLPLAY_REQUEST_ATOM, False);
@@ -1565,6 +1661,7 @@ int main(int argc, char **argv) {
         present_clock_open(&v.clock, DisplayString(d), DefaultRootWindow(d));
 #endif
     int status = run(&v, close_atom, protocols, input);
+    drive_hud_close(&v.drive);
     settings_clear_hotspot_info(&v.settings);
 #ifdef ALLPLAY_PRESENT_CLOCK
     present_clock_close(&v.clock);
@@ -1574,6 +1671,7 @@ int main(int argc, char **argv) {
     if (v.hud.picture) XRenderFreePicture(d, v.hud.picture);
     if (v.hud.underlay) XRenderFreePicture(d, v.hud.underlay);
     if (v.back) XRenderFreePicture(d, v.back);
+    if (v.back_pixmap) XFreePixmap(d, v.back_pixmap);
     if (v.park.frame) XFreePixmap(d, v.park.frame);
     if (v.overlay) XRenderFreePicture(d, v.overlay);
     XRenderFreePicture(d, v.source);

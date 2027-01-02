@@ -103,6 +103,7 @@ bool Receiver::start(const ReceiverConfig& cfg, const core::PlatformServices& se
     sc.vehicleStatus = cfg_.vehicleStatus;
     sc.projectionServices = cfg_.projectionServices;
     sc.parkVideo = cfg_.parkVideo;
+    sc.onHostUiRequested = cfg_.onHostUiRequested;
     sc.width    = cfg_.width;
     sc.height   = cfg_.height;
     session_ = std::make_unique<Session>(sc);

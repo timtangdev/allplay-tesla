@@ -87,7 +87,8 @@ Session::Session(const SessionConfig& cfg)
     : identity_(cfg.identity), info_(cfg.info), stateDir_(cfg.stateDir),
       services_(cfg.services), video_(cfg.video), audio_(cfg.audio), makeInput_(cfg.makeInput),
       width_(cfg.width), height_(cfg.height), locationFix_(cfg.locationFix), vehicleStatus_(cfg.vehicleStatus),
-      projectionServices_(cfg.projectionServices), park_(cfg.parkVideo)
+      projectionServices_(cfg.projectionServices), park_(cfg.parkVideo),
+      hostUiCallback_(cfg.onHostUiRequested)
 {
     // Identity sources: external injection (HarmonyOS HAP rawfile) > mfiDir (identity/ directory) > none.
     if (cfg.mfiIdentity != nullptr) {
@@ -592,6 +593,18 @@ RtspResponse Session::handleCommand(const RtspRequest& req)
         return RtspResponse::ok();
     }
     const std::string type = root ? bplist::strOf(bplist::dictGet(root, "type")) : "";
+    if (type == "requestUI") {
+        // Tapping the OEM ("Tesla") home icon sends requestUI on the main RTSP /command
+        // channel, not the encrypted event channel. "videoplayback:" is handled by
+        // park_.command() above; any other URL is a request to return to the host UI.
+        const auto params = bplist::dictGet(root, "params");
+        const std::string url = bplist::strOf(bplist::dictGet(params, "url"));
+        if (url != "videoplayback:" && hostUiCallback_) {
+            LOG_INFO("/command requestUI url='%s': opening AllPlay settings", url.c_str());
+            hostUiCallback_();
+        }
+        return RtspResponse::ok();
+    }
     if (type == "forceKeyFrame") {
         for (auto& s : streams_) s.receiver->requestKeyFrame();
         LOG_INFO("/command forceKeyFrame: requested a keyframe (%zu screen streams)", streams_.size());
@@ -657,7 +670,7 @@ void Session::openEventChannel()
         return;
     }
     eventChannel_.reset(new EventChannel(std::move(l), shared_, width_, height_));
-
+    if (hostUiCallback_) eventChannel_->setHostUiReceiver(hostUiCallback_);
 }
 
 void Session::openNtp()
