@@ -1,4 +1,5 @@
 #include "qtcar_inputs.h"
+#include "native_playback.h"
 #include "vehicle_sample.h"
 #include <QtCore/QDateTime>
 #include <QtCore/QObject>
@@ -94,39 +95,83 @@ class QtCarInputs final : public QObject {
     VehicleTrace vehicleTrace;
     QPointer<QObject> steering;
     uint64_t session = 0;
-    bool captured = false;
+    bool captured = false, checkingStart = false;
+    PlaybackQuery playback;
+    bool waiting = false, queriedStart = false;
 
     static bool sendKey(void *opaque, WheelAction action, bool down) {
         auto &self = *static_cast<QtCarInputs *>(opaque);
         return self.session && self.session == self.host.session() && self.host.key(action, down);
     }
     void timerEvent(QTimerEvent *) override {
-        if (host.pollHost()) {
+        bool sample = host.pollHost();
+        const bool changed = session != host.session();
+        if (changed) {
+            vehicleTrace = {};
+            gpsTrace = {};
+        }
+        if (changed || captured != host.ownsMedia()) {
+            if (captured) setSteeringConnected(steering, false);
+            session = host.session();
+            captured = host.ownsMedia();
+            playback.cancelPause();
+            checkingStart = waiting = false;
+        }
+        // A transient event-channel gap must not trigger native playback.
+        if (captured) {
+            const auto source = session ? host.mediaSource() : MediaSource::CarPlay;
+            setSteeringConnected(steering, true, host.promptPlaying(), host.phoneState(), source);
+        }
+        const bool starting = session && host.mediaSource() == MediaSource::Starting;
+        if (checkingStart && (!starting || host.phoneState() != PhoneState::None)) {
+            playback.cancelPause();
+            if (!starting) checkingStart = false;
+        }
+        NativePlayback observed = NativePlayback::Unknown;
+        if (session && (sample || waiting)) {
+            if (!waiting || starting != queriedStart) {
+                queriedStart = starting;
+                playback.start();
+                waiting = true;
+            }
+            const auto response = playback.poll();
+            if (!response) return;
+            waiting = false;
+            observed = *response;
+            sample = true;
+        }
+        if (sample) {
             const bool gps = host.wantsLocation();
             const bool motion = host.wantsMotion();
             const bool active = host.session() != 0;
-            if (session != host.session()) vehicleTrace = {};
-            if (!gps || session != host.session()) gpsTrace = {};
+            if (!gps) gpsTrace = {};
             GpsSampleInfo info;
-            const auto state = sampleVehicle(model, gps, QDateTime::currentMSecsSinceEpoch(),
-                                             host.requestedStatus(), gps ? &info : nullptr,
-                                             active);
+            auto state = sampleVehicle(model, gps, QDateTime::currentMSecsSinceEpoch(),
+                                       host.requestedStatus(), gps ? &info : nullptr,
+                                       active);
+            if (active) {
+                state.nativePlayback = sampleNativePlayback(steering, observed);
+                if (starting && !checkingStart) {
+                    // Only a fresh service observation can authorize a pause.
+                    // Do not repeat it on heartbeats, timeout or a failed reply.
+                    checkingStart = true;
+                    const bool queued = observed == NativePlayback::Playing &&
+                        canPauseNativeMusic(steering) && playback.requestPause();
+                    std::fprintf(stderr, "AllPlay music start native=%s pause_queued=%d\n",
+                        state.nativePlayback == NativePlayback::Playing ? "playing" :
+                        state.nativePlayback == NativePlayback::Stopped ? "stopped" : "unknown",
+                        int(queued));
+                }
+            }
             const bool sent = host.publish(state);
             if (active) vehicleTrace.record(state, motion);
             if (gps) gpsTrace.record(info, state.fix.valid, sent);
         }
-        if (session != host.session() || captured != host.ownsMedia()) {
-            if (captured) setSteeringConnected(steering, false);
-            session = host.session();
-            captured = host.ownsMedia();
-        }
-        // Recheck late QtCar bindings only while the link owns media.
-        if (captured) setSteeringConnected(steering, true, host.promptPlaying(), host.phoneState());
     }
 public:
     explicit QtCarInputs(QObject *parent)
         : QObject(parent), steering(installSteeringControls(this, sendKey, this)) {
-        std::fputs("AllPlay GPS view diagnostics=v26 source=LOC_geoLat/Lon motion=1 ev=1 calls=1\n", stderr);
+        std::fputs("AllPlay GPS view diagnostics=v26 source=LOC_geoLat/Lon motion=1 ev=1 calls=1 music=GUI_mediaPlaybackStatus pause=mediaControl\n", stderr);
         host.pollHost();
         startTimer(50);
     }

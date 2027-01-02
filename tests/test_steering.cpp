@@ -1,6 +1,7 @@
 // QtCore 4.8.7 fixture. Match only the sender layout and original Qt
 // connections used by the native QtCar adapter. No vehicle services are loaded.
 #include "steering_controls.h"
+#include "native_playback.h"
 #include "qtcar_inputs.h"
 #include "vehicle_link.h"
 #include <QtCore/QCoreApplication>
@@ -37,6 +38,7 @@ QVariant allplay::readQtCarValue(const char *name, const char **issue) {
     if (!std::strcmp(name, "VAPI_vehicleSpeed")) return 0.0;
     if (!std::strcmp(name, "VAPI_shiftState")) return 1;
     if (!std::strcmp(name, "GUI_dayMode")) return true;
+    if (!std::strcmp(name, "CD_displayState")) return 3;
     assert(false);
     return QVariant();
 }
@@ -134,7 +136,9 @@ public:
     Listener &middle = place<Listener>(buttonOffsets[2]);
     Listener &voice = place<Listener>(buttonOffsets[3]);
     Listener other;
+    bool playing = false;
     int native = 0, observers = 0, mute = 0, message = 0, changes = 0;
+    int prevTracks = 0, nextTracks = 0, prevFavorites = 0, nextFavorites = 0;
     static QObject *instance();
     SteeringWheelControlsManager() {
         assert(connect(&prev, SIGNAL(released()), this, SLOT(mediaTrackPrev())));
@@ -170,6 +174,7 @@ public:
 signals:
     void volumeControlModeChanged();
 public slots:
+    bool isMediaPlaying() const { return playing; }
     void modeChanged() { ++changes; }
     void updateVolumeSource() {
         if (volume.source != 1) return;
@@ -179,10 +184,10 @@ public slots:
         volume.minimum = volume.source = 0;
         emit volumeControlModeChanged();
     }
-    void mediaTrackPrev() { ++native; }
-    void mediaTrackNext() { ++native; }
-    void mediaFavoritePrev() { ++native; }
-    void mediaFavoriteNext() { ++native; }
+    void mediaTrackPrev() { ++native; ++prevTracks; }
+    void mediaTrackNext() { ++native; ++nextTracks; }
+    void mediaFavoritePrev() { ++native; ++prevFavorites; }
+    void mediaFavoriteNext() { ++native; ++nextFavorites; }
     void mediaPlayPause() {
         if (volume.source == 3) ++mute;
         else if (volume.source != 2) ++native;
@@ -389,13 +394,18 @@ static void checkBridge(SteeringWheelControlsManager &m, VoiceControlHandler &v)
         }
         return true;
     };
-    auto sync = [&](uint64_t generation, bool projecting, bool prompt = false) {
-        receiver.request(generation, false, projecting, 0, prompt);
+    auto sync = [&](uint64_t generation, bool projecting, bool prompt = false,
+                    MediaSource music = MediaSource::Idle,
+                    PhoneState call = PhoneState::None) {
+        const auto request = [&] {
+            receiver.request(generation, false, projecting, 0, prompt, false, call, music);
+        };
+        request();
         QElapsedTimer timer;
         timer.start();
         while (!receiver.receive(message)) {
             assert(timer.elapsed() < 2500);
-            receiver.request(generation, false, projecting, 0, prompt);
+            request();
             QCoreApplication::processEvents();
             usleep(5000);
         }
@@ -403,18 +413,97 @@ static void checkBridge(SteeringWheelControlsManager &m, VoiceControlHandler &v)
         assert(host.session() == generation);
         assert(message.state.rightHandDrive == 1 && message.state.night == 0 && !message.state.fix.valid);
     };
-    const int before = m.native;
+    auto nativeMiddle = [&] {
+        const int count = m.native;
+        m.middle.click();
+        assert(m.native == count + 1 && !receiver.receive(message));
+    };
+    auto phoneMiddle = [&] {
+        const int count = m.native;
+        m.middle.click();
+        assert(readEvent() && message.action == WheelAction::PlayPause && message.down);
+        assert(readEvent() && message.action == WheelAction::PlayPause && !message.down);
+        assert(m.native == count);
+    };
+    const int initial = m.native;
     sync(0, false);
     m.prev.click();
-    assert(m.native == before + 1);
+    assert(m.native == initial + 1);
     sync(1, true);
+    // Projection alone must leave the original track and favorite slots working.
+    const int prev = m.prevTracks, next = m.nextTracks;
+    const int prevFav = m.prevFavorites, nextFav = m.nextFavorites;
+    m.prev.click(); m.next.click(); m.prev.hold(); m.next.hold();
+    assert(m.prevTracks == prev + 1 && m.nextTracks == next + 1);
+    assert(m.prevFavorites == prevFav + 1 && m.nextFavorites == nextFav + 1);
+    assert(m.native == initial + 5 && !receiver.receive(message));
+    nativeMiddle(); // Pause and resume native media during projection.
+    nativeMiddle();
+    sync(1, true, false, MediaSource::Idle, PhoneState::Ringing);
+    m.prev.hold();
+    assert(readEvent() && message.action == WheelAction::PhoneAccept && message.down);
+    assert(readEvent() && !message.down);
+    sync(1, true, false, MediaSource::Idle, PhoneState::Active);
+    m.next.hold();
+    assert(readEvent() && message.action == WheelAction::PhoneEnd && message.down);
+    assert(readEvent() && !message.down);
+    sync(1, true, false, MediaSource::CarPlay);
     m.next.click();
     assert(readEvent() && message.action == WheelAction::Next && message.down);
-    assert(readEvent() && !message.down && m.native == before + 1);
+    assert(readEvent() && !message.down && m.native == initial + 7);
+    sync(1, true, true, MediaSource::CarPlay);
+    m.prev.click();
+    assert(readEvent() && message.action == WheelAction::Previous && message.down);
+    assert(readEvent() && !message.down);
+    // Music stops while navigation continues. Only the middle button keeps
+    // the previous player after media activity expires.
+    phoneMiddle();
     sync(1, true, true);
+    phoneMiddle();
+    m.next.click();
+    assert(m.nextTracks == next + 2 && m.native == initial + 8 && !receiver.receive(message));
+    nativeMiddle();
+    sync(1, true, true, MediaSource::CarPlay);
+    phoneMiddle();
+    sync(1, true, true, MediaSource::QtCar); // Native player selected on the touchscreen.
+    nativeMiddle();
     sync(1, true, true);
+    nativeMiddle();
+    // A claim is edge-triggered, even when the native pause is slow.
+    const int startCount = m.native, muteCount = m.mute;
+    sync(1, true, false, MediaSource::Starting);
+    assert(message.state.checkedStart && message.state.nativePlayback == NativePlayback::Stopped);
+    assert(m.native == startCount);
+    sync(1, true);
+    m.playing = true;
+    sync(1, true, false, MediaSource::Starting);
+    assert(message.state.nativePlayback == NativePlayback::Playing && m.native == startCount);
+    sync(1, true, false, MediaSource::Starting);
+    assert(m.native == startCount);
+    sync(1, true, false, MediaSource::CarPlay);
+    assert(!message.state.checkedStart && m.native == startCount);
+    for (int priority : {2, 3, 4, 5}) {
+        m.volume.source = priority;
+        sync(1, true);
+        sync(1, true, false, MediaSource::Starting);
+    }
+    m.volume.source = 0;
+    sync(1, true);
+    sync(1, true, false, MediaSource::Starting, PhoneState::Active);
+    sync(1, true);
+    mode = 1;
+    sync(1, true, false, MediaSource::Starting);
+    mode = 0;
+    sync(1, true);
+    specialButton = true;
+    sync(1, true, false, MediaSource::Starting);
+    specialButton = false;
+    m.playing = false;
+    assert(m.native == startCount && m.mute == muteCount);
+    sync(1, true, true);
+    const int before = m.native;
     auto &volume = m.volume;
-    assert(m.changes == 1 && volume.source == 1 && volume.level == &GUI_navAudioVolume);
+    assert(m.changes == 3 && volume.source == 1 && volume.level == &GUI_navAudioVolume);
     assert(volume.step == 1 && volume.minimum == 1 && volume.maximum == 11 && volume.reserved == 12345);
     assert(volume.muted == &GUI_muteNavVolume && GUI_audioVolume.value == 2 && GUI_navAudioVolume.value == 4);
     GUI_muteNavVolume.value = true;
@@ -448,15 +537,17 @@ static void checkBridge(SteeringWheelControlsManager &m, VoiceControlHandler &v)
     m.voice.hold();
     assert(v.holds == holds + 1);
     m.prev.hold();
-    assert(m.native == before + 1 && !receiver.receive(message));
-    sync(2, true);
+    m.middle.click();
+    assert(m.native == before && !receiver.receive(message));
+    sync(2, true, false, MediaSource::CarPlay);
     m.prev.hold();
     assert(readEvent() && message.action == WheelAction::Previous && message.down);
-    assert(readEvent() && !message.down && m.native == before + 1);
+    assert(readEvent() && !message.down && m.native == before);
     sync(0, false);
     m.middle.click();
-    assert(m.native == before + 2 && !receiver.receive(message));
+    assert(m.native == before + 1 && !receiver.receive(message));
     sync(3, true, true);
+    nativeMiddle(); // A new session must not resume the previous phone.
     assert(volume.source == 1);
     usleep(800000);
     QCoreApplication::processEvents();
@@ -468,6 +559,11 @@ static void checkBridge(SteeringWheelControlsManager &m, VoiceControlHandler &v)
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    assert(playbackStatus("Playing") == NativePlayback::Playing);
+    assert(playbackStatus("Paused") == NativePlayback::Stopped);
+    assert(playbackStatus("Stopped") == NativePlayback::Stopped);
+    assert(playbackStatus("<invalid>") == NativePlayback::Unknown);
+    assert(playbackStatus("Loading") == NativePlayback::Unknown);
     auto &m = *static_cast<SteeringWheelControlsManager *>(SteeringWheelControlsManager::instance());
     auto &v = *static_cast<VoiceControlHandler *>(VoiceControlHandler::instance());
     QObject *controls = installSteeringControls(&app, sendEdge, &edges);
@@ -526,6 +622,28 @@ int main(int argc, char **argv) {
     delete controls;
     m.next.click(); m.middle.click();
     assert(m.native == 20 && edges.empty());
+    // The media service is authoritative even if the steering manager's
+    // optional getter is stale or reflects a different source.
+    QObject mediaOwner;
+    auto *mediaControls = installSteeringControls(&mediaOwner, sendEdge, &edges);
+    setSteeringConnected(mediaControls, true, false, PhoneState::None, MediaSource::Starting);
+    m.playing = true;
+    assert(sampleNativePlayback(mediaControls, playbackStatus("Paused")) == NativePlayback::Stopped);
+    assert(m.native == 20);
+    m.playing = false;
+    assert(sampleNativePlayback(mediaControls, playbackStatus("Playing")) == NativePlayback::Playing);
+    assert(m.native == 20 && edges.empty()); // Automatic changes never simulate a middle click.
+    assert(canPauseNativeMusic(mediaControls));
+    m.volume.source = 3;
+    assert(!canPauseNativeMusic(mediaControls));
+    m.volume.source = 0;
+    setSteeringConnected(mediaControls, true, false, PhoneState::Active, MediaSource::Starting);
+    assert(!canPauseNativeMusic(mediaControls));
+    setSteeringConnected(mediaControls, true, false, PhoneState::None, MediaSource::Starting);
+    mode = 1;
+    assert(!canPauseNativeMusic(mediaControls));
+    mode = 0;
+    setSteeringConnected(mediaControls, false);
     checkRecovery(m, v);
     checkBridge(m, v);
     std::puts("PASS QtCar steering routing, tap=QtCar hold=Siri, messages, fallback and restoration");

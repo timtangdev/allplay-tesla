@@ -254,13 +254,14 @@ static int hotspot_info_height(const AllPlaySettings *s) {
 
 typedef struct {
     int top, height;
-    int speed_y, va_y, sim_y, geofence_y, stats_y;
+    int speed_y, card_y, va_y, sim_y, geofence_y, stats_y;
 } VehicleLayout;
 
 static VehicleLayout vehicle_layout(const AllPlaySettings *s) {
     VehicleLayout l = {.top = VEHICLE_TOP};
     int y = l.top;
     l.speed_y = y + ADVANCED_ROW_H/2;       y += ADVANCED_ROW_H;
+    l.card_y = y + ADVANCED_ROW_H/2;        y += ADVANCED_ROW_H;
     l.va_y = y + ADVANCED_ROW_H/2;          y += ADVANCED_ROW_H;
     l.sim_y = y + ADVANCED_ROW_H/2;         y += ADVANCED_ROW_H + hotspot_info_height(s);
     l.geofence_y = y + ADVANCED_ROW_H/2;    y += ADVANCED_ROW_H;
@@ -469,6 +470,8 @@ static SettingsAction vehicle_action(const AllPlaySettings *s, double y) {
     y -= l.top;
     if (y < ADVANCED_ROW_H) return SETTINGS_SPEED_HUD;
     y -= ADVANCED_ROW_H;
+    if (y < ADVANCED_ROW_H) return SETTINGS_MEDIA_CARD;
+    y -= ADVANCED_ROW_H;
     if (y < ADVANCED_ROW_H) return confirmed_action(s, false);
     y -= ADVANCED_ROW_H;
     int sim_h = ADVANCED_ROW_H + hotspot_info_height(s);
@@ -656,6 +659,10 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
     case SETTINGS_SPEED_HUD:
         if (s->tab != 2 || !s->open || searching(s) || s->confirm_id[0]) break;
         s->speed_hud = !s->speed_hud;
+        break;
+    case SETTINGS_MEDIA_CARD:
+        if (s->tab != 2 || !s->open || searching(s) || s->confirm_id[0]) break;
+        s->media_card = !s->media_card;
         break;
     case SETTINGS_STATS:
         if (s->tab != 2 || !s->native || !s->open || searching(s) || s->confirm_id[0]) break;
@@ -1292,8 +1299,26 @@ static void draw_speed_hud(cairo_t *c, const AllPlaySettings *s, int y) {
     disc(c, 0, 0, 2.5, ICON);
     cairo_restore(c);
     label(c, "车速显示", 188, y - 13, 30, true, INK);
-    label(c, "CarPlay 状态栏显示实时车速", 188, y + 18, 21, false, SECONDARY);
+    label(c, "CarPlay 全屏时显示实时车速", 188, y + 18, 21, false, SECONDARY);
     draw_switch(c, y, s->speed_hud);
+}
+
+static void draw_media_card(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    carplay_rounded(c, 0, 0, 40, 32, 6);
+    cairo_stroke(c);
+    carplay_rounded(c, -9, 0, 14, 16, 2);
+    cairo_fill(c);
+    cairo_set_line_width(c, 2.5);
+    cairo_move_to(c, 3, -4);
+    cairo_line_to(c, 14, -4);
+    cairo_move_to(c, 3, 4);
+    cairo_line_to(c, 10, 4);
+    cairo_stroke(c);
+    cairo_restore(c);
+    label(c, "原车媒体卡片", 188, y - 13, 30, true, INK);
+    label(c, "在特斯拉媒体卡片上显示 CarPlay 歌名和封面", 188, y + 18, 21, false, SECONDARY);
+    draw_switch(c, y, s->media_card);
 }
 
 static void draw_tabs(cairo_t *c, const AllPlaySettings *s) {
@@ -1317,13 +1342,15 @@ static void vehicle_settings(cairo_t *c, const AllPlaySettings *s) {
     cairo_fill(c);
     draw_speed_hud(c, s, l.speed_y);
     divider(c, l.top + ADVANCED_ROW_H);
-    draw_va_block(c, s, l.va_y);
+    draw_media_card(c, s, l.card_y);
     divider(c, l.top + 2*ADVANCED_ROW_H);
+    draw_va_block(c, s, l.va_y);
+    divider(c, l.top + 3*ADVANCED_ROW_H);
     draw_sim_share(c, s, l.sim_y);
-    int y = l.top + 3*ADVANCED_ROW_H + hotspot_info_height(s);
+    int y = l.top + 4*ADVANCED_ROW_H + hotspot_info_height(s);
     divider(c, y);
     draw_geofence(c, s, l.geofence_y);
-    divider(c, l.top + 4*ADVANCED_ROW_H + hotspot_info_height(s));
+    divider(c, y + ADVANCED_ROW_H);
     draw_stats(c, s, l.stats_y);
 }
 

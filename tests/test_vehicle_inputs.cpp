@@ -218,11 +218,24 @@ void transport(const VehicleState &state) {
         pump.request(11, false, true, outsideField, false);
         CHECK(poll() && !host.promptPlaying() && host.ownsMedia());
         pump.request(11, false, true, outsideField, true);
-        CHECK(poll() && host.promptPlaying());
+        CHECK(poll() && host.promptPlaying() && host.mediaSource() == MediaSource::Idle);
+        pump.request(11, false, true, outsideField, true, false, PhoneState::None, MediaSource::Starting);
+        CHECK(poll() && host.mediaSource() == MediaSource::Starting);
+        auto playing = state;
+        playing.nativePlayback = NativePlayback::Playing;
+        CHECK(host.publish(playing) && read() && message.state.checkedStart);
+        CHECK(message.state.nativePlayback == NativePlayback::Playing);
+        pump.request(11, false, true, outsideField, true, false, PhoneState::None, MediaSource::CarPlay);
+        CHECK(poll() && host.promptPlaying() && host.mediaSource() == MediaSource::CarPlay);
+        CHECK(host.publish(state) && read() && !message.state.checkedStart);
+        CHECK(message.state.nativePlayback == NativePlayback::Unknown);
+        CHECK(host.requestedStatus() == outsideField);
+        pump.request(11, false, true, outsideField, true, false, PhoneState::None, MediaSource::QtCar);
+        CHECK(poll() && host.promptPlaying() && host.mediaSource() == MediaSource::QtCar);
         CHECK(host.key(WheelAction::Previous, true));
         pump.request(12, true, true, statusFields);
         CHECK(!pump.receive(message)); // stale press must not follow the phone
-        CHECK(poll() && host.wantsLocation() && !host.promptPlaying());
+        CHECK(poll() && host.wantsLocation() && !host.promptPlaying() && host.mediaSource() == MediaSource::Idle);
         CHECK(host.publish(state) && read());
         CHECK(message.kind == VehicleMessage::State && message.state.fix.valid);
         CHECK(message.state.fix.longitude == state.fix.longitude && message.state.night == 1);
@@ -234,8 +247,10 @@ void transport(const VehicleState &state) {
             CHECK(read() && message.action == action && !message.down);
             CHECK(!pump.receive(message));
         }
-        pump.request(0, true, true, 0, true); // video survives an event socket reconnect
+        // Video survives an event socket reconnect, but stale playback does not.
+        pump.request(0, true, true, 0, true, false, PhoneState::None, MediaSource::CarPlay);
         CHECK(poll() && !host.session() && host.ownsMedia() && !host.wantsLocation() && !host.promptPlaying());
+        CHECK(host.mediaSource() == MediaSource::Idle);
         CHECK(!host.key(WheelAction::Next, true));
         pump.request(0, false);
         CHECK(poll() && !host.session() && !host.ownsMedia());
@@ -245,17 +260,19 @@ void transport(const VehicleState &state) {
     CHECK(waitFor([&]{ host.pollHost(); return !host.session() && !host.ownsMedia(); }));
     CHECK(!host.promptPlaying());
     VehicleLink stalled;
-    CHECK(waitFor([&]{ stalled.request(21,true,true,statusFields,true); return host.pollHost(); }));
+    CHECK(waitFor([&]{ stalled.request(21,true,true,statusFields,true,false,PhoneState::None,MediaSource::CarPlay);
+                      return host.pollHost(); }));
     // A request without a reply must not claim controls or collect location.
     CHECK(!host.ownsMedia() && !host.wantsLocation() && !host.requestedStatus() && !host.promptPlaying());
-    CHECK(!host.key(WheelAction::Voice,true));
+    CHECK(host.mediaSource() == MediaSource::Idle && !host.key(WheelAction::Voice,true));
     CHECK(host.publish(state));
     CHECK(waitFor([&]{return stalled.receive(message);}));
-    CHECK(waitFor([&]{ stalled.request(21,true,true,0,true); return host.pollHost() && host.session() == 21; }));
-    CHECK(host.promptPlaying());
+    CHECK(waitFor([&]{ stalled.request(21,true,true,0,true,false,PhoneState::None,MediaSource::CarPlay);
+                      return host.pollHost() && host.session() == 21; }));
+    CHECK(host.promptPlaying() && host.mediaSource() == MediaSource::CarPlay);
     std::this_thread::sleep_for(800ms);
     CHECK(!host.pollHost() && !host.session() && !host.ownsMedia() && !host.wantsLocation());
-    CHECK(!host.promptPlaying());
+    CHECK(!host.promptPlaying() && host.mediaSource() == MediaSource::Idle);
     CHECK(!host.key(WheelAction::Next, true));
 }
 } // namespace

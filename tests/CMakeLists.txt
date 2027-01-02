@@ -95,14 +95,25 @@ foreach(name IN ITEMS video_pacing screen_timing)
     allplay_test(${name} test_${name}.cpp)
 endforeach()
 
+allplay_test(music-buffer test_music_buffer.cpp)
 allplay_test(audio-route test_audio_route.cpp)
 target_link_libraries(test-audio-route PRIVATE allplay_audio)
-foreach(name IN ITEMS event-controls location route-guidance iap_tunnel tunnel_link
+foreach(name IN ITEMS event-controls location now-playing route-guidance iap_tunnel tunnel_link
                       iap_projection iap_plist iap_event park_diagnostics park_classic park_session)
     string(REPLACE "-" "_" source "${name}")
     allplay_test(${name} test_${source}.cpp)
     target_link_libraries(test-${name} PRIVATE allplay_core)
 endforeach()
+allplay_test(media-card test_media_card.cpp)
+target_link_libraries(test-media-card PRIVATE allplay_media_panel)
+allplay_test(media-panel test_media_panel.cpp)
+target_link_libraries(test-media-panel PRIVATE allplay_media_panel)
+set_tests_properties(media-panel PROPERTIES TIMEOUT 30)
+allplay_test(audio-resend test_audio_resend.cpp)
+target_link_libraries(test-audio-resend PRIVATE allplay_core)
+allplay_test(control-timeout test_control_timeout.cpp)
+target_link_libraries(test-control-timeout PRIVATE allplay_core)
+set_tests_properties(audio-resend control-timeout PROPERTIES TIMEOUT 30)
 pkg_check_modules(PARK_TEST_FORMAT REQUIRED IMPORTED_TARGET libavformat>=60 libavformat<61)
 pkg_check_modules(PARK_TEST_CURL REQUIRED IMPORTED_TARGET libcurl>=7.85)
 allplay_test(park_player test_park_player.cpp "${receiver}/park_player.cpp")
@@ -224,7 +235,7 @@ add_library(vehicle_inputs_test STATIC "${receiver}/vehicle_inputs.cpp"
 target_compile_definitions(vehicle_inputs_test PRIVATE ALLPLAY_INPUTS_TEST=1)
 target_compile_options(vehicle_inputs_test PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(vehicle_inputs_test PUBLIC allplay_core PkgConfig::DBUS
-    Threads::Threads OpenSSL::Crypto)
+    Threads::Threads OpenSSL::Crypto PRIVATE allplay_audio)
 add_executable(test-vehicle-inputs test_vehicle_inputs.cpp)
 target_link_libraries(test-vehicle-inputs PRIVATE vehicle_inputs_test)
 add_executable(test-rootd-adapter-bus test_rootd_adapter_bus.cpp)
@@ -241,13 +252,18 @@ target_sources(test-rootd-pairing PRIVATE "${rootd}/rootd_pairing.c")
 target_compile_definitions(test-rootd-pairing PRIVATE PHONE_RETRY_MS=3000)
 find_program(DBUS_RUN_SESSION dbus-run-session)
 if(DBUS_RUN_SESSION)
+    add_executable(test-native-playback test_native_playback.cpp)
+    target_compile_options(test-native-playback PRIVATE -UNDEBUG -Wall -Wextra -Wpedantic)
+    target_link_libraries(test-native-playback PRIVATE PkgConfig::DBUS Threads::Threads)
+    add_test(NAME native-playback COMMAND "${DBUS_RUN_SESSION}" -- $<TARGET_FILE:test-native-playback>)
+    set_tests_properties(native-playback PROPERTIES TIMEOUT 10)
     add_test(NAME vehicle-inputs COMMAND "${DBUS_RUN_SESSION}" -- $<TARGET_FILE:test-vehicle-inputs>)
     foreach(name IN ITEMS rootd-adapter-bus rootd-profile rootd-pairing rootd-discovery rootd-bluetooth rootd-reconnect)
         add_test(NAME ${name} COMMAND "${DBUS_RUN_SESSION}" --
                  "$<TARGET_FILE:test-${name}>" --private-bus)
     endforeach()
 else()
-    message(WARNING "dbus-run-session unavailable, skipping the seven private bus tests")
+    message(WARNING "dbus-run-session unavailable, skipping the private bus tests")
 endif()
 
 # Integration helpers need a sample stream, display or a separate test driver.
@@ -268,7 +284,7 @@ target_link_libraries(test-native-video PRIVATE native_video)
 add_executable(test-receiver-touch "${platform}/posix/net_loopback.cpp"
     "${receiver}/receiver.cpp" "${receiver}/microphone.cpp")
 target_compile_definitions(test-receiver-touch PRIVATE ALLPLAY_RECEIVER_TOUCH_TEST)
-target_link_libraries(test-receiver-touch PRIVATE app_icon allplay_audio vehicle_inputs native_video
+target_link_libraries(test-receiver-touch PRIVATE app_icon allplay_audio vehicle_inputs allplay_media_panel native_video
     PkgConfig::CAIRO PkgConfig::PLAYBACK)
 
 add_test(NAME media-service COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/test_media_service.py"

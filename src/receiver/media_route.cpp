@@ -42,36 +42,54 @@ bool MediaRoute::request(const char* command, std::string& reply) const {
     return false;
 }
 
-MediaRoute::State MediaRoute::status() const {
+bool MediaRoute::streams(std::vector<Stream>& result) const {
     std::string reply;
     if (!request("stream-dump\n", reply) || reply.find("stream list:") == std::string::npos)
-        return State::error;
+        return false;
     std::istringstream lines(reply);
-    std::string line, name, owner, sink, pcm;
-    bool enabled = false;
-    State result = State::absent;
+    std::string line;
+    Stream stream;
     while (std::getline(lines, line)) {
         std::istringstream fields(line);
         std::string key, value;
         fields >> key >> value;
         if (key == "stream:" || key.empty() || key == "ok") {
-            if (name == "mediaserver" || pcm == "mediaserver") {
-                if (owner.empty() || pcm.empty() || sink.empty()) return State::error;
-                if (name == "mediaserver" && owner == "allplay") return State::owned;
-                if (enabled && sink == "SINK_CABIN") result = State::shared;
-                else if (name == "mediaserver") return State::busy;
-            }
-            name = key == "stream:" ? value : "";
-            owner.clear();
-            pcm.clear();
-            sink.clear();
-            enabled = false;
-        } else if (key == "owner:") owner = value;
-        else if (key == "pcm:") pcm = value;
-        else if (key == "sink:") sink = value;
-        else if (key == "enabled:") enabled = value == "1";
+            if (!stream.name.empty() || !stream.pcm.empty()) result.push_back(std::move(stream));
+            stream = {};
+            if (key == "stream:") stream.name = value;
+        } else if (key == "owner:") stream.owner = value;
+        else if (key == "pcm:") stream.pcm = value;
+        else if (key == "sink:") stream.sink = value;
+        else if (key == "role:") stream.role = value;
+        else if (key == "enabled:") stream.enabled = value == "1";
+    }
+    return true;
+}
+
+MediaRoute::State MediaRoute::status() const {
+    std::vector<Stream> list;
+    if (!streams(list)) return State::error;
+    State result = State::absent;
+    for (const auto& stream : list) {
+        if (stream.name != "mediaserver" && stream.pcm != "mediaserver") continue;
+        if (stream.owner.empty() || stream.pcm.empty() || stream.sink.empty()) return State::error;
+        if (stream.name == "mediaserver" && stream.owner == "allplay") return State::owned;
+        if (stream.enabled && stream.sink == "SINK_CABIN") result = State::shared;
+        else if (stream.name == "mediaserver") return State::busy;
     }
     return result;
+}
+
+std::optional<MediaRoute::MusicRoutes> MediaRoute::nativeMusic() const {
+    std::vector<Stream> list;
+    if (!streams(list)) return std::nullopt;
+    MusicRoutes routes;
+    for (const auto& stream : list) {
+        if (stream.enabled && stream.sink == "SINK_CABIN" && stream.role == "ROLE_MUSIC" &&
+            !stream.owner.empty() && stream.owner != "allplay" && !stream.name.empty())
+            routes.emplace(stream.name, stream.owner);
+    }
+    return routes;
 }
 
 bool MediaRoute::acquire() {
@@ -118,4 +136,80 @@ void MediaRoute::release() {
 void MediaRoute::recover() {
     std::lock_guard<std::mutex> lock(mutex);
     if (!users) disableIfOwned();
+}
+
+NativeMusicMonitor::~NativeMusicMonitor() {
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        phase = Phase::Stop;
+    }
+    wake.notify_one();
+    if (worker.joinable()) worker.join();
+}
+
+void NativeMusicMonitor::reset() {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (phase == Phase::Off) return;
+    ++turn;
+    phase = Phase::Off;
+    validUntil = {};
+    wake.notify_one();
+}
+
+NativeMusicMonitor::Observation NativeMusicMonitor::observe(bool demand) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (demand && phase != Phase::Playing) {
+        if (!worker.joinable()) worker = std::thread(&NativeMusicMonitor::run, this);
+        ++turn;
+        phase = Phase::Playing;
+        newlyEnabled = false;
+        validUntil = {};
+        wake.notify_one();
+    } else if (!demand && phase == Phase::Playing) {
+        phase = Phase::Paused;
+        wake.notify_one();
+    }
+    return {Clock::now() < validUntil, occupied, phase == Phase::Native || (phase == Phase::Playing && newlyEnabled)};
+}
+
+void NativeMusicMonitor::run() {
+    // No audiod I/O on the GUI, playback or receiver pump threads.
+    using namespace std::chrono_literals;
+    std::unique_lock<std::mutex> lock(mutex);
+    uint64_t sampled = 0;
+    MediaRoute::MusicRoutes baseline;
+    for (;;) {
+        wake.wait(lock, [&] {
+            return phase == Phase::Stop || phase == Phase::Paused ||
+                   phase == Phase::Playing;
+        });
+        if (phase == Phase::Stop) return;
+        const auto requestTurn = turn;
+        const auto previous = phase;
+        lock.unlock();
+        auto routes = route.nativeMusic();
+        lock.lock();
+        if (phase == Phase::Stop) return;
+        if (requestTurn != turn) continue;
+        if (routes) {
+            occupied = !routes->empty();
+            validUntil = Clock::now() + 750ms;
+            // The first snapshot may include a paused player's persistent
+            // route. Only additions after that snapshot indicate a takeover.
+            if (!occupied) newlyEnabled = false;
+            if (sampled == turn) {
+                for (const auto& entry : *routes)
+                    if (!baseline.count(entry)) {
+                        if (phase == Phase::Paused) phase = Phase::Native;
+                        else newlyEnabled = true;
+                        break;
+                    }
+            }
+            baseline = std::move(*routes);
+            sampled = turn;
+        }
+        wake.wait_for(lock, previous == Phase::Playing ? 200ms : 500ms, [&] {
+            return turn != requestTurn || phase != previous;
+        });
+    }
 }

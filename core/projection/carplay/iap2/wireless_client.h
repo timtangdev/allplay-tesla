@@ -18,7 +18,9 @@
 #pragma once
 
 #include "iap2/link.h"
+#include "artwork.h"
 #include "location.h"
+#include "now_playing.h"
 #include "phone_state.h"
 #include "route_guidance.h"
 #include "iap2/wire.h"
@@ -140,6 +142,12 @@ private:
     ::allplay::StatusReporter status_;
     ::allplay::PhoneTracker calls_;
     bool callsSubscribed_ = false;
+    void resetNowPlaying();
+    void sendArtworkReplies();
+    ::allplay::NowPlayingTracker media_;
+    ::allplay::ArtworkTransfer artwork_;
+    bool mediaEnabled_ = false;      ///< still offered (dropped after the phone rejects an identification with it)
+    bool mediaSubscribed_ = false;
     bool extended_ = false;
     ::allplay::RouteGuidance guidance_;
     bool guidanceEnabled_ = true;

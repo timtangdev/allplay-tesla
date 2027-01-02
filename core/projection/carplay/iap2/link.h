@@ -60,9 +60,12 @@ public:
     // ---- output ----
     bool takeOutput(std::vector<uint8_t>* out);          ///< take pending output bytes (write to the transport)
     bool nextControl(std::vector<uint8_t>* payload);     ///< take one complete control-session (CSM) payload
+    bool nextFile(std::vector<uint8_t>* payload);        ///< take one file transfer packet (album artwork)
 
     /// Send one control-session payload (queued if not ready; declares death above 64 entries)
     bool sendControl(const std::vector<uint8_t>& payload, uint64_t nowMs);
+    /// The same for one file transfer packet
+    bool sendFile(const std::vector<uint8_t>& payload, uint64_t nowMs);
 
     // ---- state ----
     bool ready() const { return state_ == State::Normal; }
@@ -97,6 +100,8 @@ private:
     void sendSynchronization();
     void sendAckOnly();
     void sendData(uint8_t seq, uint8_t session, const std::vector<uint8_t>& payload);
+    bool sendSession(uint8_t session, const std::vector<uint8_t>& payload, uint64_t nowMs);
+    void deliver(uint8_t session, std::vector<uint8_t> payload);
 
     bool parseOne(uint64_t nowMs);
     void handleFrame(const Frame& f, uint64_t nowMs);
@@ -137,10 +142,11 @@ private:
     int      pendingAcks_ = 0;
     uint64_t ackDeadlineMs_ = 0;
 
-    // out-of-order cache (seq -> payload)
-    std::vector<std::pair<uint8_t, std::vector<uint8_t>>> outOfOrder_;
+    struct Early { uint8_t seq, session; std::vector<uint8_t> payload; };
+    std::vector<Early> outOfOrder_;   // waits for the gap before it
 
     std::deque<std::vector<uint8_t>> controlQueue_;   // complete control payloads pending delivery
+    std::deque<std::vector<uint8_t>> fileQueue_;      // file transfer packets pending delivery
     std::vector<OutPacket> unacked_;
     std::deque<OutPacket>  queued_;
     std::vector<uint8_t>   output_;

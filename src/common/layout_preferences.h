@@ -59,6 +59,12 @@ static inline bool allplay_read_speed_hud(Display *d, Atom atom) {
     return !allplay_read_cardinals(d, atom, &enabled, 1) || enabled != 0;
 }
 
+// The car's media card follows the phone unless the user turned that off.
+static inline bool allplay_read_media_card(Display *d, Atom atom) {
+    unsigned long enabled = 1;
+    return !allplay_read_cardinals(d, atom, &enabled, 1) || enabled != 0;
+}
+
 // The status-bar settings entry defaults to on so an unset property
 // keeps the original look.
 static inline bool allplay_read_status_settings(Display *d, Atom atom) {

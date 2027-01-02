@@ -24,6 +24,7 @@ struct LocationFix {
 using LocationSource = std::function<bool(LocationFix&)>;
 
 enum class PhoneState : uint8_t;
+struct NowPlaying;
 struct VehicleMotion {
     double speedMps = LocationFix::missing;
     uint64_t sampleMs = 0; // monotonic clock on the shared Linux host
@@ -35,6 +36,8 @@ struct ProjectionServices {
     MotionSource motion;
     std::function<void()> resetMotion;
     std::function<void(PhoneState)> phone;
+    std::function<void(const NowPlaying&)> nowPlaying;
+    std::function<void(const std::vector<uint8_t>&)> artwork; // JPEG
     bool gbConnectors = false;
 };
 

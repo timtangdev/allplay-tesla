@@ -8,6 +8,7 @@ target_compile_options(vehicle_inputs PRIVATE -Wall -Wextra -Wpedantic)
 add_library(allplay_audio STATIC audio_output.cpp media_route.cpp)
 target_compile_options(allplay_audio PRIVATE -Wall -Wextra)
 target_link_libraries(allplay_audio PUBLIC allplay_core PRIVATE PkgConfig::MEDIA PkgConfig::PLAYBACK)
+target_link_libraries(vehicle_inputs PRIVATE allplay_audio)
 
 pkg_check_modules(VIDEO_X11 REQUIRED IMPORTED_TARGET libva libva-x11 x11)
 pkg_check_modules(PARK_MEDIA REQUIRED IMPORTED_TARGET libavformat>=60 libavformat<61)
@@ -74,7 +75,13 @@ else()
     set_property(TARGET carplay-allplay PROPERTY SKIP_BUILD_RPATH TRUE)
 endif()
 
+add_library(allplay_media_panel STATIC media_panel/cover_store.cpp media_panel/media_card.cpp
+    media_panel/media_panel.cpp)
+target_include_directories(allplay_media_panel PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(allplay_media_panel PRIVATE -Wall -Wextra)
+target_link_libraries(allplay_media_panel PUBLIC allplay_core PRIVATE OpenSSL::Crypto Threads::Threads)
+
 target_sources(carplay-allplay PRIVATE receiver.cpp microphone.cpp ../common/mfi_channel.cpp)
 target_include_directories(carplay-allplay PRIVATE "${platform}")
-target_link_libraries(carplay-allplay PRIVATE app_icon adapter_address allplay_audio vehicle_inputs
+target_link_libraries(carplay-allplay PRIVATE app_icon adapter_address allplay_audio vehicle_inputs allplay_media_panel
     native_video PkgConfig::CAIRO PkgConfig::PLAYBACK PkgConfig::VIDEO_X11)

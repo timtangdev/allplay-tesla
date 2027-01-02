@@ -87,7 +87,7 @@ typedef struct {
     ParkOverlay park;
     bool pacing_off;
     Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom, geofence_atom;
-    Atom speed_hud_atom, status_settings_atom, status_text_atom;
+    Atom speed_hud_atom, media_card_atom, status_settings_atom, status_text_atom;
     Atom ota_atom, ota_status_atom;
     Atom settings_request_atom;
     unsigned long last_settings_request;
@@ -468,11 +468,12 @@ static void present_hud(View *v, bool full) {
 // Like the statistics panel, a speed change between two video frames only
 // repaints its own area from a saved crop. A paused map must not show an old
 // speed, and the phone's shared pixmap may be in use at that moment.
+// Only the full-screen view has it: the narrow one leaves Tesla's speed visible.
 static void present_speed(View *v, bool full) {
     DriveHud *h = &v->drive;
     if (!v->settings.speed_hud || v->settings.status_page || v->settings.open || v->park.mode ||
         !v->allplay || !v->mapped || !v->ready || v->area_deadline || v->swap || v->await_remap_frame ||
-        v->window.w < DRIVE_SPEED_X + DRIVE_SPEED_W || content_height(v) < DRIVE_SPEED_Y + DRIVE_SPEED_H)
+        v->compact || v->window.w < BESIDE_PANEL || content_height(v) < DRIVE_SPEED_Y + DRIVE_SPEED_H)
         return;
     drive_hud_poll(h, v->back_pixmap, v->window.w, v->window.h);
     if (full) {
@@ -906,6 +907,7 @@ static bool settings_touch(View *v, int phase, long x, long y) {
         const unsigned seconds = v->settings.restore_seconds;
         const bool geofence = v->settings.geofence;
         const bool speed_hud = v->settings.speed_hud;
+        const bool media_card = v->settings.media_card;
         const bool status_settings = v->settings.status_settings;
         const bool status_text = v->settings.status_text;
         settings_activate(&v->settings, hit);
@@ -933,6 +935,13 @@ static bool settings_touch(View *v, int phase, long x, long y) {
             XChangeProperty(v->d, DefaultRootWindow(v->d), v->speed_hud_atom, XA_CARDINAL,
                             32, PropModeReplace, (const unsigned char *)&value, 1);
             XFlush(v->d);
+        }
+        if (v->media_card_atom && media_card != v->settings.media_card) {
+            const unsigned long value = v->settings.media_card;
+            XChangeProperty(v->d, DefaultRootWindow(v->d), v->media_card_atom, XA_CARDINAL,
+                            32, PropModeReplace, (const unsigned char *)&value, 1);
+            XFlush(v->d);
+            printf("mediacard %d 0\n", v->settings.media_card);
         }
         if (v->status_settings_atom && status_settings != v->settings.status_settings) {
             const unsigned long value = v->settings.status_settings;
@@ -1460,7 +1469,7 @@ static int run(View *v, Atom close_atom, Atom protocols, Atom input) {
 
 int main(int argc, char **argv) {
     View v = {.video = {1280, 720}, .window = {1180, 980}, .demo = true, .heartbeat = -1,
-              .settings = {.speed_hud = true, .status_settings = true, .status_text = true}};
+              .settings = {.speed_hud = true, .media_card = true, .status_settings = true, .status_text = true}};
     Window parent = None;
     bool offscreen = false, standalone = false;
     for (int i = 1; i < argc; ++i) {
@@ -1616,6 +1625,8 @@ int main(int argc, char **argv) {
         v.settings.geofence = allplay_read_geofence(d, v.geofence_atom);
         v.speed_hud_atom = XInternAtom(d, ALLPLAY_SPEED_HUD_ATOM, False);
         v.settings.speed_hud = allplay_read_speed_hud(d, v.speed_hud_atom);
+        v.media_card_atom = XInternAtom(d, ALLPLAY_MEDIA_CARD_ATOM, False);
+        v.settings.media_card = allplay_read_media_card(d, v.media_card_atom);
         v.status_settings_atom = XInternAtom(d, ALLPLAY_STATUS_SETTINGS_ATOM, False);
         v.settings.status_settings = allplay_read_status_settings(d, v.status_settings_atom);
         v.status_text_atom = XInternAtom(d, ALLPLAY_STATUS_TEXT_ATOM, False);
@@ -1640,6 +1651,7 @@ int main(int argc, char **argv) {
     } else if (v.tagged) {
         printf("layout %d 0\n", NARROW);
         if (v.qtcar_native) {
+            if (v.media_card_atom) printf("mediacard %d 0\n", v.settings.media_card);
             v.touch_atom = XInternAtom(d, ALLPLAY_TOUCH_ATOM, False);
             XSetSelectionOwner(d, v.touch_atom, v.win, CurrentTime);
             v.ota_atom = XInternAtom(d, ALLPLAY_OTA_ATOM, False);

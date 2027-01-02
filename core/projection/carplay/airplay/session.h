@@ -29,6 +29,7 @@
 #include "port/media.h"
 #include "port/platform.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -78,6 +79,12 @@ public:
     ControlKeys takeControlKeys() { controlKeysReady_ = false; return controlKeys_; }
 
     bool sessionActive() const { return sessionActive_; }
+    /// Arrival of the newest audio packet. Control thread only, like audioStreams_.
+    std::chrono::steady_clock::time_point lastAudio() const {
+        std::chrono::steady_clock::time_point last{};
+        for (const auto& a : audioStreams_) last = std::max(last, a.receiver->lastPacket());
+        return last;
+    }
     core::UdpPeer pairedPhone() const {
         std::lock_guard<std::mutex> guard(peerMutex_);
         return sessionActive() ? pairedPhone_ : core::UdpPeer{};

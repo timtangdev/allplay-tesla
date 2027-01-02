@@ -18,6 +18,7 @@
 #include "port/tcp.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -85,6 +86,10 @@ public:
 
     /// After pair-verify completes, the composition root installs control channel encryption (null = plaintext).
     void setCipher(std::shared_ptr<ControlCipher> c) { cipher_ = std::move(c); }
+    /// Arrival of the last media packet, called on the connection thread. A phone that still
+    /// sends audio is not gone, even if its next /feedback is late.
+    using MediaProbe = std::function<std::chrono::steady_clock::time_point()>;
+    void setMediaProbe(MediaProbe f) { lastMedia_ = std::move(f); }
     /// Called once after each response is written (the composition root uses it for "enable encryption only after M4 is written").
     void setAfterResponse(std::function<void()> f) { afterResponse_ = std::move(f); }
     /// Called when the control connection drops (the composition root uses it to reset session state so the UI returns to the splash screen).
@@ -105,6 +110,7 @@ private:
     // Single-phone scenario: one keep-alive control connection. cipher_ is installed by that connection thread after pair-verify,
     // and the same thread then reads and writes — so no cross-thread synchronization is needed.
     std::shared_ptr<ControlCipher> cipher_;
+    MediaProbe                     lastMedia_;
     std::function<void()>          afterResponse_;
     std::function<void()>          onDisconnect_;
     std::function<bool()>          gate_;          ///< dual-channel exclusion: false = reject this connection

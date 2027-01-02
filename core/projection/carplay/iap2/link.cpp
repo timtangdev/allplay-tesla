@@ -18,6 +18,7 @@ constexpr uint64_t kMarkerResendMs = 1000;
 constexpr uint64_t kSyncResendMs   = 500;
 constexpr int  kAckSlack           = 10;
 constexpr size_t kMaxQueuedControl = 64;
+constexpr size_t kMaxQueuedFiles = 256;   // links without a file consumer never read them
 
 uint8_t seqNext(uint8_t s) { return uint8_t(s + 1); }
 int     seqDist(uint8_t a, uint8_t b) { return (int(uint8_t(a - b))); }   // (a-b) mod 256
@@ -155,6 +156,24 @@ bool LinkEngine::nextControl(std::vector<uint8_t>* payload)
     return true;
 }
 
+bool LinkEngine::nextFile(std::vector<uint8_t>* payload)
+{
+    if (fileQueue_.empty()) return false;
+    *payload = std::move(fileQueue_.front());
+    fileQueue_.pop_front();
+    return true;
+}
+
+void LinkEngine::deliver(uint8_t session, std::vector<uint8_t> payload)
+{
+    if (session == kSessionFile) {
+        if (fileQueue_.size() < kMaxQueuedFiles) fileQueue_.push_back(std::move(payload));
+    } else if (!cfg_.projectionTunnel || session == kSessionCtrl) {
+        // Other sessions share the sequence space, but never enter the CSM framer.
+        controlQueue_.push_back(std::move(payload));
+    }
+}
+
 size_t LinkEngine::peerMaxPayload() const
 {
     if (!peerSyncOk_ || peerMaxLength_ <= kHeaderBytes + kChecksumBytes) return 512;
@@ -173,12 +192,22 @@ std::string LinkEngine::peerSummary() const
 
 bool LinkEngine::sendControl(const std::vector<uint8_t>& payload, uint64_t nowMs)
 {
+    return sendSession(kSessionCtrl, payload, nowMs);
+}
+
+bool LinkEngine::sendFile(const std::vector<uint8_t>& payload, uint64_t nowMs)
+{
+    return sendSession(kSessionFile, payload, nowMs);
+}
+
+bool LinkEngine::sendSession(uint8_t session, const std::vector<uint8_t>& payload, uint64_t nowMs)
+{
     if (state_ == State::Dead) return false;
     if (state_ == State::Normal && seqDist(sentSeq_, lastSentAcked_) < peerMaxOutgoing_) {
         sentSeq_ = seqNext(sentSeq_);
         OutPacket p;
         p.seq = sentSeq_;
-        p.session = kSessionCtrl;
+        p.session = session;
         p.payload = payload;
         p.deadlineMs = nowMs + peerRetransTimeoutMs_;
         sendData(p.seq, p.session, p.payload);
@@ -191,7 +220,7 @@ bool LinkEngine::sendControl(const std::vector<uint8_t>& payload, uint64_t nowMs
         return false;
     }
     OutPacket p;
-    p.session = kSessionCtrl;
+    p.session = session;
     p.payload = payload;
     queued_.push_back(std::move(p));
     return true;
@@ -357,30 +386,27 @@ void LinkEngine::handleData(const Frame& f, uint64_t nowMs)
     if (state_ != State::Normal) return;
     const int d = haveReceived_ ? seqDist(f.seq, lastReceivedInOrder_)
                                 : 0;
-    // Non-control sessions share the sequence space. Cache an empty slot
-    // for their out-of-order packets so they never enter the CSM framer.
-    const bool deliver = !cfg_.projectionTunnel || f.session == kSessionCtrl;
     if (!haveReceived_) {
         // We have not received any data yet (the first data frame may have been consumed before the peer SYN): accept it as the starting point
         lastReceivedInOrder_ = f.seq;
         haveReceived_ = true;
-        if (deliver) controlQueue_.push_back(f.payload);
+        deliver(f.session, f.payload);
         ++pendingAcks_;
     } else if (d == 0 || (cfg_.projectionTunnel && d > peerMaxOutgoing_ + kAckSlack)) {
         sendAckOnly();          // duplicate frame: ACK immediately
         return;
     } else if (d == 1) {
         lastReceivedInOrder_ = f.seq;
-        if (deliver) controlQueue_.push_back(f.payload);
+        deliver(f.session, f.payload);
         ++pendingAcks_;
         // also process out-of-order frames in the cache that now connect
         bool progressed = true;
         while (progressed) {
             progressed = false;
             for (auto it = outOfOrder_.begin(); it != outOfOrder_.end(); ++it) {
-                if (seqDist(it->first, lastReceivedInOrder_) == 1) {
-                    lastReceivedInOrder_ = it->first;
-                    if (!it->second.empty()) controlQueue_.push_back(it->second);
+                if (seqDist(it->seq, lastReceivedInOrder_) == 1) {
+                    lastReceivedInOrder_ = it->seq;
+                    deliver(it->session, std::move(it->payload));
                     outOfOrder_.erase(it);
                     ++pendingAcks_;
                     progressed = true;
@@ -391,11 +417,8 @@ void LinkEngine::handleData(const Frame& f, uint64_t nowMs)
     } else {
         // out of order: cache it (deduplicate) and ACK immediately to prompt the peer to retransmit the gap
         bool dup = false;
-        for (const auto& kv : outOfOrder_) if (kv.first == f.seq) { dup = true; break; }
-        if (!dup && outOfOrder_.size() < 64) {
-            if (deliver) outOfOrder_.emplace_back(f.seq, f.payload);
-            else outOfOrder_.emplace_back(f.seq, std::vector<uint8_t>{});
-        }
+        for (const auto& e : outOfOrder_) if (e.seq == f.seq) { dup = true; break; }
+        if (!dup && outOfOrder_.size() < 64) outOfOrder_.push_back({f.seq, f.session, f.payload});
         sendAckOnly();
         return;
     }

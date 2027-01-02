@@ -4,6 +4,8 @@
 // X11 root property _ALLPLAY_SPEED_V1 (CARDINAL/32). This header samples a
 // single pixel of the composed viewer frame to follow the CarPlay dark/light
 // theme and renders a 78x156 km/h badge into that frame at (19, 193).
+// Only the full-screen view gets it, next to the narrow one Tesla's own speed
+// stays visible.
 #ifndef ALLPLAY_DRIVE_HUD_H
 #define ALLPLAY_DRIVE_HUD_H
 

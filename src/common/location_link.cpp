@@ -62,6 +62,14 @@ LocationLink::LocationLink(core::iap2::WirelessTriggerConfig config, Generation 
         if (onCall) cfg.projectionServices.phone = [this, onCall](PhoneState state) {
             if (!closed_ && current_() == generation_) onCall(state);
         };
+        auto guardCall = [this](auto& callback) {
+            if (!callback) return;
+            callback = [this, call = std::move(callback)](const auto& value) {
+                if (!closed_ && current_() == generation_) call(value);
+            };
+        };
+        guardCall(cfg.projectionServices.nowPlaying);
+        guardCall(cfg.projectionServices.artwork);
         core::iap2::WirelessTrigger client(this, std::move(cfg));
         client.run();
         if (resetMotion && current_() == generation_) resetMotion();
@@ -109,7 +117,8 @@ void LocationLink::feed(const std::vector<uint8_t>& data)
 {
     if (closed_ || data.empty()) return;
     std::lock_guard<std::mutex> lk(mutex_);
-    constexpr size_t limit = 128 * 1024;
+    // Album artwork arrives in one burst when the peer waits for no ACK.
+    constexpr size_t limit = 4 * 1024 * 1024;
     if (data.size() > limit - input_.size()) {
         std::fputs("[iAP2] link=projection input_overflow\n", stderr);
         closed_ = true;

@@ -31,6 +31,10 @@ enum {
 // Viewer-owned preference: CARDINAL/32, 1 shows the km/h HUD, 0 hides it.
 // Missing means on, preserving the original appearance on a fresh session.
 #define ALLPLAY_SPEED_HUD_ATOM "_ALLPLAY_SPEED_HUD_V1"
+// Viewer-owned preference: CARDINAL/32, 1 shows the phone's song on the car's
+// media card, 0 leaves the card alone. Missing means on. The viewer passes it
+// to the receiver as "mediacard 1 0".
+#define ALLPLAY_MEDIA_CARD_ATOM "_ALLPLAY_MEDIA_CARD_V1"
 // Viewer-owned preference: CARDINAL/32, 1 shows the settings entry on the
 // CarPlay status bar, 0 hides it. Missing means on, preserving original UI.
 #define ALLPLAY_STATUS_SETTINGS_ATOM "_ALLPLAY_STATUS_SETTINGS_V1"

@@ -1,7 +1,7 @@
 #pragma once
 
 #include "airplay/server.h"
-#include "audio_output.h"
+#include "music_focus.h"
 #include "vehicle_link.h"
 #include "park_video.h"
 #include <atomic>
@@ -15,6 +15,8 @@ namespace allplay {
 class VehicleInputs {
     using Clock = std::chrono::steady_clock;
     VehicleLink link;
+    NativeMusicMonitor nativeMusic;
+    MusicFocus focus;
     std::atomic<bool> rhd{false};
     std::mutex mutex;
     Clock::time_point requested{}, sampled{};
@@ -43,9 +45,10 @@ class VehicleInputs {
 
     void clear();
 public:
-    PromptActivity prompt;
+    AudioActivity audio;
+    VehicleInputs() { audio.gate = MusicGate::Waiting; }
     void configure(core::airplay::ReceiverConfig &config);
-    void poll(core::airplay::Receiver &receiver);
+    void poll(core::airplay::Receiver &receiver, CardUse card = CardUse::Absent);
     void parkView(bool visible);
     uint64_t parkDeadline() const { return permit; }
     bool ready() const { return link.ready(); }

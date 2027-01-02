@@ -82,7 +82,7 @@ public:
     virtual ~IAudioOutput() = default;
 
     // Route by the negotiated stream, independently of its codec.
-    enum class Role { Main, Alternate };
+    enum class Role { Main, Alternate, Media };
     virtual std::unique_ptr<IAudioOutput> makeStream(Role) { return {}; }
 
     /// Called once after the audio format is negotiated (on every audio stream SETUP/rebuild).
@@ -93,6 +93,9 @@ public:
 
     /// Reset when the stream ends/is rebuilt.
     virtual void reset() = 0;
+
+    /// Music waiting in the software queue.
+    virtual unsigned queuedMediaMs() { return 0; }
 };
 
 }  // namespace core

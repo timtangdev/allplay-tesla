@@ -33,13 +33,16 @@ struct Update {
     double speedMps = LocationFix::missing;
     int8_t charging = -1, warning = -1;
     char gear = 0;
-    uint8_t reserved[5]{};
+    uint8_t nativePlayback = 0, checkedStart = 0, reserved[3]{};
 };
 constexpr unsigned isKey = 1, hasFix = 2;
 constexpr unsigned requestFix = 1, ownMedia = 2, navigationAudio = 4;
 constexpr unsigned motionBit = 1u << 7, ringingBit = 1u << 8, activeBit = 1u << 9;
+constexpr unsigned mediaAudio = 1u << 10, nativeAudio = 1u << 12;
+constexpr unsigned startingAudio = 1u << 13;
+constexpr unsigned sourceBits = mediaAudio | nativeAudio | startingAudio;
 constexpr unsigned callBits = ringingBit | activeBit;
-constexpr unsigned controlBits = requestFix | ownMedia | navigationAudio | motionBit | callBits;
+constexpr unsigned controlBits = requestFix | ownMedia | navigationAudio | sourceBits | motionBit | callBits;
 static_assert((statusFields & controlBits) == 0, "overlapping vehicle requests");
 
 static_assert(sizeof(Header) == 24 && sizeof(Update) == 160, "unexpected input packet ABI");
@@ -55,6 +58,7 @@ void VehicleLink::reset() {
     epoch = generation = 0;
     location = captured = confirmed = prompt = false;
     motion = false;
+    media = MediaSource::Idle;
     phone = PhoneState::None;
     fields = 0;
     nextAttempt = lastSeen = 0;
@@ -82,9 +86,10 @@ bool VehicleLink::pollHost() {
         Header h;
         int result = bus->read(epoch,&h,sizeof h);
         if (!result) break;
+        const auto source = h.flags & sourceBits;
         if (result < 0 || !fresh(h) || (h.flags & ~(controlBits | statusFields)) ||
-            (h.flags & callBits) == callBits ||
-            ((h.flags & navigationAudio) && (!h.generation || !(h.flags & ownMedia)))) {
+            (h.flags & callBits) == callBits || (source & (source - 1)) ||
+            ((h.flags & (navigationAudio | sourceBits)) && (!h.generation || !(h.flags & ownMedia)))) {
             reset();
             return false;
         }
@@ -93,6 +98,9 @@ bool VehicleLink::pollHost() {
         location = h.flags & requestFix;
         captured = h.flags & ownMedia;
         prompt = h.flags & navigationAudio;
+        media = (h.flags & startingAudio) ? MediaSource::Starting :
+                (h.flags & mediaAudio) ? MediaSource::CarPlay :
+                (h.flags & nativeAudio) ? MediaSource::QtCar : MediaSource::Idle;
         fields = h.flags & statusFields;
         motion = h.flags & motionBit;
         phone = (h.flags & ringingBit) ? PhoneState::Ringing :
@@ -115,6 +123,10 @@ bool VehicleLink::transmit(const VehicleMessage &message) {
     } else {
         u.rhd = message.state.rightHandDrive;
         u.night = message.state.night;
+        if (generation) {
+            u.nativePlayback = uint8_t(message.state.nativePlayback);
+            u.checkedStart = media == MediaSource::Starting;
+        }
         const auto &status = message.state.status;
         const auto mask = requestedStatus() & status.requested;
         if (mask & rangeFields) u.rangeKm = status.rangeKm;
@@ -160,7 +172,7 @@ bool VehicleLink::key(WheelAction action, bool down) {
 }
 
 void VehicleLink::request(uint64_t current, bool gps, bool projecting, uint32_t status,
-                          bool playing, bool speed, PhoneState call) {
+                          bool promptPlaying, bool speed, PhoneState call, MediaSource source) {
     const auto t = now();
     gps = gps && current;
     status = current ? status & statusFields : 0;
@@ -176,20 +188,26 @@ void VehicleLink::request(uint64_t current, bool gps, bool projecting, uint32_t 
     const bool capture = current || (captured && projecting);
     speed = speed && current;
     if (!current) call = PhoneState::None;
-    playing = playing && current && projecting;
+    promptPlaying = promptPlaying && current && projecting;
+    if (!current || !projecting) source = MediaSource::Idle;
     if (generation == current && gps == location && captured == capture &&
-               status == fields && playing == prompt && motion == speed && phone == call &&
+               status == fields && promptPlaying == prompt && source == media &&
+               motion == speed && phone == call &&
                t < nextAttempt) return;
     Header h;
     h.generation = generation = current;
     location = gps;
     captured = capture;
-    prompt = playing;
+    prompt = promptPlaying;
+    media = source;
     fields = status;
     motion = speed;
     phone = call;
     h.flags = (gps ? requestFix : 0) | (capture ? ownMedia : 0) |
-              (playing ? navigationAudio : 0) | (speed ? motionBit : 0) | fields |
+              (prompt ? navigationAudio : 0) |
+              (media == MediaSource::Starting ? startingAudio :
+               media == MediaSource::CarPlay ? mediaAudio : media == MediaSource::QtCar ? nativeAudio : 0) |
+              (speed ? motionBit : 0) | fields |
               (phone == PhoneState::Ringing ? ringingBit : phone == PhoneState::Active ? activeBit : 0);
     nextAttempt = t + 150;
     if (!bus->send(epoch,&h,sizeof h)) reset();
@@ -218,6 +236,10 @@ bool VehicleLink::receive(VehicleMessage &message) {
             message = {};
             message.state.rightHandDrive = u.rhd;
             message.state.night = u.night;
+            if (generation && u.nativePlayback <= uint8_t(NativePlayback::Playing)) {
+                message.state.nativePlayback = NativePlayback(u.nativePlayback);
+                message.state.checkedStart = u.checkedStart == 1 && media == MediaSource::Starting;
+            }
             if (fields && fields == (h.flags & statusFields))
                 message.state.status = {u.rangeKm, u.outsideC, u.insideC, fields, u.soc,
                                         u.energy, u.capacity, u.maxRange, u.charging, u.warning};

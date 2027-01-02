@@ -14,6 +14,8 @@ struct VehicleState {
     LocationFix fix;
     VehicleStatus status;
     VehicleMotion motion;
+    NativePlayback nativePlayback = NativePlayback::Unknown;
+    bool checkedStart = false;
 };
 
 struct VehicleMessage {
@@ -37,6 +39,7 @@ public:
     uint64_t session() const { return generation; }
     bool ownsMedia() const { return captured; }
     bool promptPlaying() const { return prompt; }
+    MediaSource mediaSource() const { return media; }
     bool wantsLocation() const { return generation && location; }
     uint32_t requestedStatus() const { return generation ? fields : 0; }
     bool wantsMotion() const { return generation && motion; }
@@ -45,7 +48,8 @@ public:
     // A previously connected phone can briefly lose its event socket
     // without ending projection. Never replay gestures across that gap.
     void request(uint64_t current, bool gps, bool projecting = false, uint32_t status = 0,
-                 bool playing = false, bool speed = false, PhoneState call = PhoneState::None);
+                 bool promptPlaying = false, bool speed = false, PhoneState call = PhoneState::None,
+                 MediaSource source = MediaSource::Idle);
     bool receive(VehicleMessage &message);
     bool linked() const { return epoch && bus && bus->epoch() == epoch; }
     bool ready() const { return confirmed && linked(); }
@@ -57,6 +61,7 @@ private:
     uint64_t generation = 0;
     bool location = false, captured = false, confirmed = false, prompt = false;
     bool motion = false;
+    MediaSource media = MediaSource::Idle;
     PhoneState phone = PhoneState::None;
     uint32_t fields = 0;
     int64_t lastSeen = 0, nextAttempt = 0;

@@ -443,10 +443,22 @@ RtspResponse Session::handleSetup(const RtspRequest& req)
                 if (!services_ || !services_->makeUdpSocket || !audio_ || shared_.empty()) continue;
                 const AudioFmt fmt = parseAudioFormat(bplist::uintOf(bplist::dictGet(s, "audioFormat")));
                 using Role = core::IAudioOutput::Role;
-                const auto role = type == 101 ? Role::Alternate : Role::Main;
+                // Both advertised media formats are music. Voice, the microphone
+                // and alternate streams keep their own paths.
+                const auto kind = bplist::dictGet(s, "audioType");
+                const bool named = kind && bplist::strOf(kind) == "media";
+                const bool media = (type == 102 && fmt.codec == AudioCodec::AAC_LC && (!kind || named)) ||
+                                   (type == 100 && fmt.codec == AudioCodec::LPCM && named);
+                const auto role = type == 101 ? Role::Alternate : media ? Role::Media : Role::Main;
+                // Music can recover lost packets from the paired phone. Calls and
+                // prompts cannot wait for a second copy.
+                const auto control = bplist::uintOf(bplist::dictGet(s, "controlPort"));
+                const bool resend = type == 102 && req.encrypted && req.verifiedPeer.valid &&
+                                    control >= 1024 && control <= 65535;
                 auto stream = std::make_unique<AudioStream>(role,
                     services_->makeUdpSocket, shared_, std::to_string(scid),
-                    fmt.codec, fmt.rate, fmt.channels, audio_);
+                    fmt.codec, fmt.rate, fmt.channels, audio_,
+                    resend ? req.verifiedPeer : core::UdpPeer{}, resend ? uint16_t(control) : uint16_t(0));
                 if (type == 100 && makeInput_) {
                     // Replacing MainAudio also revokes the previous input turn.
                     for (auto& a : audioStreams_) a.receiver->stopInput();

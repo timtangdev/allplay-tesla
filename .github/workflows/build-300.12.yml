@@ -52,3 +52,27 @@ jobs:
           echo "QT4_INCLUDE=$RUNNER_TEMP/qt/usr/include/qt4" >> "$GITHUB_ENV"
       - run: ./scripts/build-ffmpeg.sh --docker --jobs "$(nproc)"
       - run: ./scripts/build.sh --docker --test --jobs "$(nproc)" "$PROFILE"
+      - name: Steering wheel keys with Debian's Qt 4.8.7
+        run: |
+          base=https://archive.debian.org/debian/pool/main/q/qt4-x11
+          rev=4.8.7+dfsg-18+deb10u1_amd64.deb
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/core.deb" "$base/libqtcore4_$rev"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bin.deb" "$base/libqt4-dev-bin_$rev"
+          echo "c9570058592d51ae7a58a13377a00ddd4a9745d2d65fca7a1f311879096648b4  $RUNNER_TEMP/core.deb" | sha256sum -c
+          echo "edef4c05bfb3d49d963f2013d09c353d712065e75c2cc3e982b938871a8dfaf4  $RUNNER_TEMP/bin.deb" | sha256sum -c
+          for d in core bin; do dpkg-deb -x "$RUNNER_TEMP/$d.deb" "$RUNNER_TEMP/qtrun"; done
+          QT4_CORE="$RUNNER_TEMP/qtrun/usr/lib/x86_64-linux-gnu" \
+          QT4_MOC="$RUNNER_TEMP/qtrun/usr/lib/x86_64-linux-gnu/qt4/bin/moc" ./tests/test_steering.sh
+      - name: Viewer on a virtual screen
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends xvfb xdotool libxcomposite1 libxdamage1 \
+            libxrender1 libcairo2 libx11-xcb1 fonts-noto-cjk
+          xvfb-run -a -s '-screen 0 1920x1200x24' \
+            python3 tests/test_view_extras.py build/tests/bin/carplay-view screenshots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots
+          if-no-files-found: ignore

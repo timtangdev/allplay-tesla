@@ -105,7 +105,8 @@ void VehicleInputs::observePark(const VehicleMotion& m) {
 void VehicleInputs::clear() {
     revokePark();
     parkKeyDown = false;
-    prompt.clear();
+    audio.prompt.clear();
+    focus.detachControls();
     std::lock_guard<std::mutex> lock(mutex);
     latest = {};
     samples.clear();
@@ -120,11 +121,18 @@ void VehicleInputs::clear() {
     mediaDown = voiceDown = false;
 }
 
-void VehicleInputs::poll(core::airplay::Receiver &rx) {
+void VehicleInputs::poll(core::airplay::Receiver &rx, CardUse card) {
     const auto current = rx.controlsGeneration();
     if (generation != current) {
         clear();
         generation = current;
+    }
+    const bool projecting = rx.sessionActive();
+    if (!projecting) {
+        audio.media.clear();
+        audio.demand.clear();
+        nativeMusic.reset();
+        focus = {};
     }
     bool wantFix, wantMotion;
     uint32_t requestedFields;
@@ -146,15 +154,26 @@ void VehicleInputs::poll(core::airplay::Receiver &rx) {
         if (!wantMotion) samples.clear();
     }
     const bool parkRequested = player && viewVisible && current &&
-                               rx.sessionActive() && phone.load() == PhoneState::None;
+                               projecting && phone.load() == PhoneState::None;
     if (!parkRequested || (permit && clockMs() >= permit)) revokePark();
-    link.request(current, wantFix, rx.sessionActive(), requestedFields, prompt.active(),
-                 wantMotion || parkRequested, phone.load());
+    const bool demand = projecting && (audio.demand.active() || audio.media.active());
+    const auto source = focus.update(audio, nativeMusic.observe(demand), demand, current && link.ready(),
+                                     Clock::now(), card);
+    link.request(current, wantFix, projecting, requestedFields, audio.prompt.active(),
+                 wantMotion || parkRequested, phone.load(), source);
+    if (!mediaDown && focus.takePause()) {
+        // Never use a toggle for the phone, even if it ignores Pause.
+        const bool sent = current && phone.load() == PhoneState::None &&
+                          rx.sendMediaKey(MediaKey::Pause, true, current);
+        if (sent) rx.sendMediaKey(MediaKey::Pause, false, current);
+        std::fprintf(stderr, "music focus=QtCar CarPlay output blocked pause_sent=%d\n", int(sent));
+    }
     VehicleMessage message;
     for (int i = 0; i < 32 && link.receive(message); ++i) {
         if (message.kind == VehicleMessage::State) {
             const auto &state = message.state;
             if (parkRequested && link.ready()) observePark(state.motion);
+            focus.sample(state.nativePlayback, state.checkedStart);
             if (state.rightHandDrive == 0 || state.rightHandDrive == 1)
                 rhd = state.rightHandDrive != 0;
             if (current && state.night >= 0 && state.night <= 1 && night != state.night &&

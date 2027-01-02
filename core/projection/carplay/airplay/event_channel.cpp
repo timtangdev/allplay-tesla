@@ -273,7 +273,9 @@ void EventChannel::rekey(const std::vector<uint8_t>& sharedSecret)
     cipher_.reset();
     plain_.clear();
     viewArea_ = {};
-    if (stream_) stream_->close();   // the previous session's connection is invalid; its read thread will exit the inner loop on its own
+    // The previous session's connection is invalid; its read thread exits the inner loop on its own.
+    // That thread may be inside read or write, so the last owner closes the descriptor.
+    if (stream_) stream_->interruptIo();
     stream_.reset();
     // packets queued from the previous session would only confuse the phone if sent with the new key; drop them
     {
@@ -290,7 +292,7 @@ void EventChannel::stop()
     if (listener_) listener_->stop();
     {
         std::lock_guard<std::mutex> lk(mu_);
-        if (stream_) stream_->close();
+        if (stream_) stream_->interruptIo();
     }
     outCv_.notify_all();
     if (thread_.joinable()) thread_.join();

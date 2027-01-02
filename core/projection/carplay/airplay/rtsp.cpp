@@ -16,6 +16,8 @@ namespace {
 // Disconnect detection: the iPhone sends feedback every ~2s, so 5s without a request means disconnected (used to be 10s — too blunt:
 // after the phone was taken away the screen froze for 10 seconds before returning to the splash screen; 5s leaves room for one lost packet).
 constexpr int kConnTimeoutMs = 5000;
+// With audio still arriving, wait for the control connection up to this long.
+constexpr int kMediaTimeoutMs = 10000;
 
 std::string toLower(std::string s)
 {
@@ -57,23 +59,43 @@ struct Channel {
 
 // Pump reverse requests only between complete messages. This keeps both
 // directions serialized on the existing control thread, even during a
-// fragmented header or body. Keep the normal five-second idle deadline.
-bool readLine(Channel& ch, std::string* line, ReverseEvents* events = nullptr)
+// fragmented header or body. Keep the normal five-second idle deadline,
+// counted from the last audio packet while the phone is still playing.
+bool readLine(Channel& ch, std::string* line, ReverseEvents* events = nullptr,
+              const RtspServer::MediaProbe& lastMedia = {})
 {
+    using Clock = std::chrono::steady_clock;
     line->clear();
     char c;
-    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kConnTimeoutMs);
+    const auto started = Clock::now();
+    auto until = started + std::chrono::milliseconds(kConnTimeoutMs);
+    bool reported = false;
+    const auto stillPlaying = [&] {
+        if (!lastMedia || !line->empty() || !ch.cipher || !*ch.cipher) return false;
+        const auto later = std::min(lastMedia() + std::chrono::milliseconds(kConnTimeoutMs),
+                                    started + std::chrono::milliseconds(kMediaTimeoutMs));
+        if (later <= Clock::now()) return false;
+        until = later;
+        if (!reported) LOG_INFO("Control connection quiet, but audio still arrives: waiting longer");
+        reported = true;
+        return true;
+    };
     while (line->size() < 8192) {
         const bool idle = events && line->empty();
         if (idle) {
-            if (std::chrono::steady_clock::now() >= until || !ch.cipher || !*ch.cipher) return false;
+            if (!ch.cipher || !*ch.cipher) return false;
+            if (Clock::now() >= until && !stillPlaying()) return false;
             if (auto event = events->take()) {
                 auto framed = (*ch.cipher)->encrypt(reinterpret_cast<const uint8_t*>(event->data()), event->size());
                 if (framed.empty() || !ch.stream->writeAll(framed.data(), framed.size())) return false;
             }
         }
-        int n = ch.read(reinterpret_cast<uint8_t*>(&c), 1, idle ? 40 : kConnTimeoutMs);
-        if (idle && n == 0) continue;
+        int timeout = idle ? 40 : kConnTimeoutMs;
+        if (!idle && line->empty())
+            timeout = int(std::clamp<long long>(
+                std::chrono::ceil<std::chrono::milliseconds>(until - Clock::now()).count(), 1, kConnTimeoutMs));
+        int n = ch.read(reinterpret_cast<uint8_t*>(&c), 1, timeout);
+        if (n == 0 && (idle || stillPlaying())) continue;
         if (n <= 0) return false;
         if (c == '\n') {
             if (!line->empty() && line->back() == '\r') line->pop_back();
@@ -175,7 +197,9 @@ void RtspServer::stop()
     if (listener_) listener_->stop();
     {
         std::lock_guard<std::mutex> lk(mu_);
-        for (auto& s : connStreams_) s->close();   // wake connection threads blocked in read
+        // Wake the connection thread blocked in read. It still uses the
+        // descriptor, so only the last owner may close it.
+        for (auto& s : connStreams_) s->interruptIo();
     }
     if (acceptThread_.joinable()) acceptThread_.join();
     for (auto& t : connThreads_)
@@ -221,7 +245,7 @@ void RtspServer::handleConnection(std::shared_ptr<core::ITcpStream> stream)
     while (keep && !stop_.load()) {
         // ---- request line ----
         std::string line;
-        if (!readLine(ch, &line, upgraded ? reverse.get() : nullptr) || line.empty()) break;
+        if (!readLine(ch, &line, upgraded ? reverse.get() : nullptr, lastMedia_) || line.empty()) break;
 
         RtspRequest req;
         {

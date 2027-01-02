@@ -18,6 +18,7 @@
 #include "park_routes.h"
 #endif
 #include "audio_output.h"
+#include "media_panel/media_panel.h"
 #include "microphone.h"
 #include "native_video.h"
 #include "video_pacing.h"
@@ -63,6 +64,7 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 using Receiver = core::airplay::Receiver;
 using Frame = std::shared_ptr<AVFrame>;
+using MediaCard = allplay::media_panel::MediaCard;
 volatile sig_atomic_t stopping = 0;
 void stop(int) { stopping = 1; }
 
@@ -433,6 +435,7 @@ struct Pump {
     Video& video;
     NativeVideo& output;
     allplay::VehicleInputs &inputs;
+    allplay::media_panel::MediaPanelBridge &card;
 #ifdef ALLPLAY_PARK_VIDEO
     allplay::ParkDisplay &park;
 #endif
@@ -516,6 +519,8 @@ struct Pump {
 #endif
         if (action == "timing") {
             rawTiming = nativeTags && a == 1 && b == 0;
+        } else if (action == "mediacard" && (a == 0 || a == 1)) {
+            card.set_enabled(a == 1);
         } else if (action == "vblank") {
             if (pacing && a >= 0 && b >= 0 && b < 1000000)
                 pacer.vblank(int64_t(a) * 1000000 + b, micros(Clock::now()));
@@ -541,6 +546,26 @@ struct Pump {
                 metrics.hidSend.add(now - before);
                 pacer.touch(now);
             }
+        }
+    }
+
+    allplay::CardUse cardUse() {
+        switch (card.state()) {
+        case MediaCard::State::Owns: return allplay::CardUse::Phone;
+        case MediaCard::State::Yielded: return allplay::CardUse::Car;
+        case MediaCard::State::Idle: return allplay::CardUse::Free;
+        case MediaCard::State::Off: break;
+        }
+        return allplay::CardUse::Absent;
+    }
+
+    // Buttons of the car's media card, and the pause when the car takes another source.
+    void pressCardKeys() {
+        while (const auto key = card.take_key()) {
+            const auto generation = rx.controlsGeneration();
+            const bool sent = generation && rx.sendMediaKey(*key, true, generation);
+            if (sent) rx.sendMediaKey(*key, false, generation);
+            std::fprintf(stderr, "[MediaCard] key=%s sent=%d\n", core::mediaKeyName(*key), int(sent));
         }
     }
 
@@ -576,7 +601,8 @@ struct Pump {
                 carplay_limit_log(CARPLAY_LOG_LIMIT);
                 logCheck = Clock::now() + 1s;
             }
-            inputs.poll(rx);
+            inputs.poll(rx, cardUse());
+            pressCardKeys();
 #ifdef ALLPLAY_PARK_VIDEO
             const bool parkedVideo = park.update();
 #endif
@@ -585,6 +611,7 @@ struct Pump {
             status.update(connected, connecting);
             status.inputs(inputs.ready());
             auto pic = video.snapshot();
+            if (!connected && (active || (!connecting && card.state() == MediaCard::State::Owns))) card.clear();
             if (active && !connected) {
                 std::fprintf(stderr, "video decoded=%llu written=%llu mean_decode_to_submit_us=%lld\n",
                              (unsigned long long)(pic.number-first), (unsigned long long)written,
@@ -746,7 +773,8 @@ int receive([[maybe_unused]] const char* state, bool service) {
     Video video(output);
     if (!output.device()) std::fputs("AllPlay video: using software decoder\n", stderr);
     allplay::VehicleInputs inputs;
-    auto audio = makeAudioOutput("mediaserver", "app_out_announcement", true, &inputs.prompt);
+    allplay::media_panel::MediaPanelBridge card; // outlives the receiver and its callbacks
+    auto audio = makeAudioOutput("mediaserver", "app_out_announcement", true, &inputs.audio);
     if (video.ready < 0) { perror("eventfd"); return 1; }
     core::airplay::ReceiverConfig cfg;
     cfg.name = ALLPLAY_RECEIVER_NAME;
@@ -814,6 +842,8 @@ int receive([[maybe_unused]] const char* state, bool service) {
     cfg.parkVideo = player;
 #endif
     inputs.configure(cfg);
+    cfg.projectionServices.nowPlaying = [&card](const allplay::NowPlaying& now) { card.update_now_playing(now); };
+    cfg.projectionServices.artwork = [&card](const std::vector<uint8_t>& jpeg) { card.update_artwork(jpeg); };
 #ifdef ALLPLAY_PARK_VIDEO
     // Vehicle and display controls operate on the active item of either source.
     allplay::ParkRoutes routes(player);
@@ -835,6 +865,7 @@ int receive([[maybe_unused]] const char* state, bool service) {
                  cfg.splitWidth, cfg.splitHeight, CARPLAY_NARROW, CARPLAY_HEIGHT);
 #ifndef ALLPLAY_RECEIVER_TOUCH_TEST
     recoverMediaRoute();
+    card.start();
 #endif
 #ifdef ALLPLAY_PARK_VIDEO
     std::fprintf(stderr, "[ParkVideo] discovery=iap2 bonjour=%d port=%u screen=%dx%d maxFPS=%d "
@@ -842,9 +873,9 @@ int receive([[maybe_unused]] const char* state, bool service) {
                  cfg.width, cfg.height, cfg.fps, cfg.widthMm, cfg.heightMm, cfg.splitWidth, cfg.splitHeight);
     allplay::ParkDisplay park(player, inputs, output);
     allplay::DlnaService dlna(rx, *player, *routes.dlna);
-    Pump pump{rx, video, output, inputs, park};
+    Pump pump{rx, video, output, inputs, card, park};
 #else
-    Pump pump{rx, video, output, inputs};
+    Pump pump{rx, video, output, inputs, card};
 #endif
     return pump.run(service);
 }

@@ -38,6 +38,11 @@ allplay-tesla 直接运行在车机上，不需要额外的盒子或转接设备
 - **车内麦克风**：用于 Siri 和通话。
 - **电话走 CarPlay**：投屏期间自动断开原车的蓝牙电话，避免两边同时接听导致没有声音。原车的电话界面这时不会弹出。
 - **离车后自动恢复**：直连 QCA 蓝牙的车型，手机走远或主动断开后会被原车阻止，AllPlay 会自动请求原车放行，之后 CarPlay 自动重连。
+- **车速显示**：CarPlay 全屏时在画面左侧显示实时车速（km/h），文字颜色随背景深浅切换，可在设置中关闭。
+- **原车媒体卡片**：在特斯拉左侧媒体卡片上显示 CarPlay 正在播放的歌名、歌手、封面和进度，卡片上的播放、暂停和切歌按钮控制手机。在车上选别的音源时，手机自动暂停并让出卡片。可在设置中关闭。
+- **主屏图标**：CarPlay 主屏幕上有 AllPlay 图标，点一下打开 AllPlay 设置。状态栏上的设置按钮和文字可以隐藏。
+- **原车音乐和 CarPlay 自动切换**：后播放的一方优先，另一方自动暂停，方向盘按键跟着正在播放的音源走。
+- **弱网更稳**：音乐丢包时请求手机重发，补不回来的用淡入淡出掩盖。断音后自动加大缓冲。音乐还在传输时，控制连接短暂没有响应不会立即断开。
 - **车辆信息**：向 iPhone 提供车辆定位、车速、电量和昼夜模式，供地图等应用使用。
 - **驻车视频**：支持 AirPlay 和 DLNA。在 P 挡且车辆静止时，可以通过兼容 App 的投屏菜单选择 AllPlay。
 
@@ -46,6 +51,8 @@ allplay-tesla 直接运行在车机上，不需要额外的盒子或转接设备
 作者鼓励你用 AI 把 AllPlay 改成自己喜欢的样子，比如调整分屏布局、定制按键操作，或开发你想要的新功能。
 
 本 fork 的实车经验：[Model Y 实操记录（直连 QCA 蓝牙，2026.26.300.12）](docs/model-y-direct-qca.md)。PlaidBox 用户可以用[工具箱卡片](tools/plaidbox-card/README.md)检查和恢复 AllPlay。
+
+本 fork 合并了 [Lengran1992/allplay-tesla](https://github.com/Lengran1992/allplay-tesla) 的车速显示、主屏图标和设置分页。原车媒体卡片移植自 [taylorosie13/allplay-tesla](https://github.com/taylorosie13/allplay-tesla)。音乐丢包重发和控制连接宽限参考了 [birdmichael/allplay-tesla](https://github.com/birdmichael/allplay-tesla) 的思路，代码为重新编写。音乐补包、自动加大缓冲，以及原车音乐和 CarPlay 的切换来自 [leeyxq/allplay-tesla](https://github.com/leeyxq/allplay-tesla)。
 
 即使是同一款车，硬件配置也可能不同。遇到兼容性问题时，可以参考 [AI 适配指南](AI_AGENT_GUIDE.md)，让 AI 结合运行日志定位问题、完成适配。
 
@@ -142,8 +149,19 @@ cmake --install build/release --prefix dist/allplay-tesla
 | 按键        | CarPlay 连接时的作用                 |
 | ----------- | ------------------------------------ |
 | 左滚轮左 / 左滚轮右 | 上一首 / 下一首，来电时为接听 / 挂断 |
-| 中键        | 播放或暂停                           |
+| 中键        | 暂停当前音源，再按继续播放           |
 | 语音键      | 长按唤起 Siri，短按使用原车语音      |
+
+按键控制正在播放的一方。CarPlay 有音乐输出时切歌键控制手机，停下约 0.8 秒后恢复控制原车。中键记住本次连接中最后播放的一方，用它暂停 CarPlay，过一会儿再按仍会继续播放手机音乐。刚连接时默认控制原车。
+
+### 音乐切换
+
+原车和 CarPlay 后播放的一方优先：
+
+- **原车开始播放**：停止输出 CarPlay 音乐，并让手机暂停。手机再次播放时才会切换回来。
+- **CarPlay 开始播放**：先让原车暂停，确认后再出声，最多等 0.6 秒。
+
+导航播报、Siri 和通话不参与切换。切换瞬间可能有短暂重叠。
 
 ### 调整画面
 

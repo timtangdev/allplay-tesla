@@ -179,6 +179,11 @@ void WirelessTrigger::sendIdentification()
             sent.insert(sent.end(), {kStartCallStateUpdates, 0x4156});
             received.push_back(0x4155);
         }
+        if (mediaEnabled_) { // between the call and navigation IDs
+            using Media = ::allplay::NowPlayingTracker;
+            sent.insert(sent.end(), {Media::start, Media::stop});
+            received.push_back(Media::update);
+        }
         offer(sent, received); // 0x52xx precedes the status and location IDs
         if (cfg_.vehicleStatus) {
             sent.push_back(Status::update);
@@ -345,6 +350,14 @@ void WirelessTrigger::handleMessage(uint16_t msgId, const std::vector<uint8_t>& 
         }
         return;
     }
+    if (msgId == ::allplay::NowPlayingTracker::update && cfg_.sessionData()) {
+        if (mediaSubscribed_ && sessionIdentified_ && sessionAuthenticated_ && media_.receive(body, nowMs())) {
+            cfg_.projectionServices.nowPlaying(media_.state());
+            artwork_.expect(media_.state().artworkId);
+            sendArtworkReplies();
+        }
+        return;
+    }
     // Handle navigation messages and their extensions before generic dispatch.
     if ((msgId & 0xff00) == 0x5200) {
         guidance_.receive(msgId, body, nowMs());
@@ -358,6 +371,7 @@ void WirelessTrigger::handleMessage(uint16_t msgId, const std::vector<uint8_t>& 
             if (cfg_.projectionServices.resetMotion) cfg_.projectionServices.resetMotion();
             calls_ = {};
             callsSubscribed_ = false;
+            resetNowPlaying();
             sessionOffered_ = sessionIdentified_ = false;
             location_ = {};
             status_ = {};
@@ -417,6 +431,15 @@ void WirelessTrigger::handleMessage(uint16_t msgId, const std::vector<uint8_t>& 
         if (cfg_.sessionData())
             std::fprintf(stderr, "[iAP2] projection rx=0x1d03 rejected_ids=%s\n", ids.empty() ? "none" : ids.c_str());
         log("iAP2 rx=0x1d03 identification rejected (rejected parameter ids: " + (ids.empty() ? "none" : ids) + ")");
+
+        // Now playing is the newest addition: take it back first, so that a
+        // phone that refuses it keeps calls, vehicle data and navigation.
+        if (cfg_.sessionData() && mediaEnabled_) {
+            mediaEnabled_ = false;
+            std::fputs("[iAP2] now_playing=off reason=identification_rejected\n", stderr);
+            sendIdentification();
+            break;
+        }
 
         // Some phones reject optional EV or call components. Restore the
         // v19 offer before trying the existing fallback without navigation.
@@ -531,6 +554,19 @@ void WirelessTrigger::handleMessage(uint16_t msgId, const std::vector<uint8_t>& 
     }
 }
 
+void WirelessTrigger::resetNowPlaying()
+{
+    media_ = {};
+    artwork_ = {};
+    mediaSubscribed_ = false;
+}
+
+void WirelessTrigger::sendArtworkReplies()
+{
+    for (const auto& reply : artwork_.takeReplies())
+        link_.sendFile({reply[0], reply[1]}, nowMs());
+}
+
 bool WirelessTrigger::run()
 {
     error_.clear();
@@ -547,6 +583,8 @@ bool WirelessTrigger::run()
                 cfg_.projectionServices.phone || cfg_.projectionServices.gbConnectors);
     calls_ = {};
     callsSubscribed_ = false;
+    resetNowPlaying();
+    mediaEnabled_ = cfg_.sessionData() && bool(cfg_.projectionServices.nowPlaying);
     wifiConfigSends_ = 0;
     postTransportSends_ = 0;
     transportSeen_ = false;
@@ -655,6 +693,15 @@ bool WirelessTrigger::run()
             }
         }
 
+        std::vector<uint8_t> file;
+        while (link_.nextFile(&file)) {
+            const auto image = artwork_.receive(file);
+            sendArtworkReplies();
+            if (image.empty() || !mediaSubscribed_ || !cfg_.projectionServices.artwork) continue;
+            std::fprintf(stderr, "[iAP2] artwork bytes=%zu\n", image.size());
+            cfg_.projectionServices.artwork(image);
+        }
+
         if (extended_ && sessionIdentified_ && sessionAuthenticated_ &&
             cfg_.projectionServices.phone && !callsSubscribed_ &&
             link_.ready() && link_.outputDrained()) {
@@ -662,6 +709,13 @@ bool WirelessTrigger::run()
             sendMessage(kStartCallStateUpdates, Params().voidv(2).voidv(3).voidv(4));
             callsSubscribed_ = true;
             std::fputs("[iAP2] calls tx=0x4154\n", stderr);
+        }
+        if (mediaEnabled_ && !mediaSubscribed_ && sessionIdentified_ && sessionAuthenticated_ &&
+            link_.ready() && link_.outputDrained()) {
+            sendMessage(::allplay::NowPlayingTracker::start,
+                        ::allplay::NowPlayingTracker::request(bool(cfg_.projectionServices.artwork)));
+            mediaSubscribed_ = true;
+            std::fputs("[iAP2] now_playing tx=0x5000\n", stderr);
         }
         if (cfg_.sessionData() && nowMs() >= reports.nextLogMs) {
             trace(!link_.ready() ? "wait_link" :

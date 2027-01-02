@@ -211,6 +211,47 @@ AllPlayView 绑定窗口后，在 Qt 主线程上每 5 秒检查一次启动器�
 - [assets/allplay.png](assets/allplay.png)：应用栏图标，180×180，随插件安装。
 - [assets/allplay-1254.png](assets/allplay-1254.png)：高清原图。构建时缩小后编进接收器，用于等待、连接和出错页面。
 - [assets/logo.png](assets/logo.png)：README 使用的小图。
+- [oem_icon.h](core/projection/carplay/airplay/oem_icon.h)：CarPlay 主屏幕图标，180×180，圆角由 iPhone 裁切。
+
+以上文件都由 [scripts/make-icons.sh](scripts/make-icons.sh) 从母版 [assets/icon-master.svg](assets/icon-master.svg) 生成。换图标时修改母版后运行一次脚本，需要 `rsvg-convert` 和 ImageMagick 7。母版为铺满的正方形，圆角和边距由脚本处理。
+
+### 车速显示和主屏图标
+
+[layout_controller.cpp](src/plugin/layout_controller.cpp) 每 100 毫秒读取 `VAPI_vehicleSpeed`（mph），换算成 km/h 后写入 X11 根窗口属性 `_ALLPLAY_SPEED_V1`，读数无效时删除该属性。[carplay_view.c](src/view/carplay_view.c) 收到属性变化后只重绘车速区域，因此地图静止、没有新视频帧时车速也会更新。车速只在全屏时显示，收窄时旁边能看到原车车速，不再重复显示。
+
+点击 CarPlay 主屏图标时，iPhone 发来 `requestUI`，接收器递增 `_ALLPLAY_SETTINGS_REQUEST_V1`，界面随之打开设置页。
+
+`tests/test_view_extras.py` 在虚拟屏幕中检查这些功能并截图，CI 每次都会运行。`tests/test_carplay_view.py` 中关于设置页的坐标仍对应分页之前的布局，尚未更新。
+
+### 原车媒体卡片
+
+- [now_playing.h](src/common/now_playing.h)：在 iAP2 投屏链路上订阅 `0x5000`，解析 `0x5001` 中的歌名、歌手、专辑、时长、进度和播放状态。手机拒绝带这组消息的识别信息时，先只去掉这一组再重试，电话、车辆数据和导航不受影响。
+- [artwork.h](src/common/artwork.h)：封面经 iAP2 文件传输会话（session 12）到达，编号由 `0x5001` 的字段 26 给出，只接受 2 MB 以内的 JPEG。
+- [media_card.cpp](src/receiver/media_panel/media_card.cpp)：决定卡片显示什么，不含线程和网络。手机开始播放时以 `XimalayaWeb` 音源占用卡片，车机切到别的音源时让出，并让手机暂停。让出后要先看到手机停止播放，才会再次占用，避免暂停生效前又抢回来。
+- [media_panel.cpp](src/receiver/media_panel/media_panel.cpp)：连接车机 `ChromiumAdapter` 的 WebSocket（`127.0.0.1:9001`），并在 `127.0.0.1:18466` 提供封面。连不上时每 3 秒重试，不影响投屏。没有封面时显示 AllPlay 图标，由 `scripts/make-icons.sh` 生成。
+- 设置页的开关保存在 `_ALLPLAY_MEDIA_CARD_V1`，界面用 `mediacard 1 0` 通知接收器，默认开启。
+
+日志以 `[MediaCard]` 开头，不含歌名。卡片代码来自 [taylorosie13/allplay-tesla](https://github.com/taylorosie13/allplay-tesla)（MIT），本 fork 修改了让出逻辑，并改为复用接收器主循环发送按键。
+
+### 音乐丢包和控制连接
+
+- [audio_stream.cpp](core/projection/carplay/airplay/audio_stream.cpp)：音乐流（type 102）缺包时，向手机在 SETUP 中给出的控制端口请求重发，60 毫秒后再请求一次，最多等 140 毫秒。一次缺 32 包以上视为断流，不请求。通话和提示音不重发，缺包后最多等 45 毫秒。停止时日志输出 `Audio packets lost=… requests=… recovered=…`。
+- [music_buffer.h](src/receiver/music_buffer.h)：iPhone 每约 384 毫秒发来一批 18 个 AAC 包。从第一批收齐时起再等 160 毫秒才开始播放，这段时间就是后面每一批可以迟到的余量。30 秒内再次断音时加 40 毫秒，最多 240 毫秒，稳定 30 秒后逐步恢复。最多连续补 3 个丢包，两端各淡出、淡入 5 毫秒。日志 `music start` 记录开播前的等待，`music underrun` 记录断音时的队列长度和距上一个包的时间，`music queued_ms` 每 10 秒记录一次。补包和自动加大缓冲来自 leeyxq/allplay-tesla，对方按队列长度恢复，断音后最多等 75 毫秒。本车用 75 毫秒时每次播放断音 2 到 6 次，用 160 毫秒时只在开头断一次，所以改为从收齐时起算。
+- [rtsp.cpp](core/projection/carplay/airplay/rtsp.cpp)：控制连接 5 秒无数据时断开。如果期间仍收到音频，从最后一个音频包起重新计时，总共不超过 10 秒。日志为 `Control connection quiet, but audio still arrives`。
+
+### 原车音乐和 CarPlay 的切换
+
+来自 leeyxq/allplay-tesla，代码在 [music_focus.h](src/receiver/music_focus.h)、[native_playback.h](src/plugin/native_playback.h) 和 [steering_controls.cpp](src/plugin/steering_controls.cpp)。
+
+- 只管音乐流：102 AAC，或明确标为 media 的 100 PCM。送来非静音采样就算申请播放。连续 800 毫秒没有非静音采样算停播。
+- 手机开始播放时，插件后台线程向 `com.tesla.CarAssistMedia` 的 `/LocalDataValue` 读取 `GUI_mediaPlaybackStatus`。确认 `Playing`、方向盘处于普通媒体模式且没有通话时，向 `/CarAssistMedia` 的 `mediaControl` 发送一次 `action=pause`。接收器最多等 600 毫秒。
+- 原车后开始播放，或 600 毫秒后仍在播放时，接收器丢弃手机音乐，并向手机发送一次独立的 `Pause`。同一段持续送来的音乐不会再抢回播放权。
+- 读不到播放状态时，用 `audiod` 的 `stream-dump` 判断是否新启用了原车的 `ROLE_MUSIC` 通道。两种状态都读不到时照常播放手机音乐。这一点和来源不同，来源会一直等待。
+- 实车（CN 2026.26.300.12）确认：`GUI_mediaPlaybackStatus` 可读，CarPlay 播放时原车状态仍是 `Paused`，不会把手机误认为原车播放器。
+- 原车媒体卡片可用时由卡片决定：手机占用卡片，音乐直接播放，方向盘按键始终控制手机，暂停时也一样。车机选了别的音源，接收器立即丢弃手机音乐，由卡片暂停手机。占用卡片会让原车报告 `Playing`，因此这期间忽略原车状态。手机出声后 600 毫秒内没有占用卡片，或卡片关闭、连不上时，按上面的规则处理。
+- 日志：`AllPlay music start native=… pause_queued=…`，`AllPlay music mediaControl pause reply=…`，`music focus=QtCar CarPlay output blocked pause_sent=…`。
+
+方向盘测试可以用 Debian 的 Qt 4.8.7 运行，不需要固件文件，见 [test_steering.sh](tests/test_steering.sh)。接收器和插件必须同时更新。
 
 ### 发布包
 
