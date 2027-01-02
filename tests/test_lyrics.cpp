@@ -1,4 +1,6 @@
-#include "lyrics/lyrics.h"
+#include "lyrics/lyrics_report.h"
+#include "lyrics/lyrics_sources.h"
+#include "lyrics/lyrics_text.h"
 
 #include <cassert>
 #include <cstdio>
@@ -90,7 +92,7 @@ static std::vector<Line> song() {
 // The title is the song, as most players send it.
 static void plainPlayer() {
     Engine e;
-    e.update(playing("Song", "Artist", 0, 1000), 1000);
+    e.update(report(playing("Song", "Artist", 0, 1000)), 1000);
     assert(!e.wanted(1500));                 // the title might still turn out to be a line
     const auto w = e.wanted(2000);
     assert(w && w->title == "Song" && w->artist == "Artist" && w->durationMs == 60000);
@@ -110,14 +112,14 @@ static void plainPlayer() {
 
     auto n = playing("Song", "Artist", 16000, 17000);
     n.playback = NowPlaying::Playback::Paused;
-    e.update(n, 17000);
+    e.update(report(n), 17000);
     assert(e.lines(21000, 0).lines[mid] == "line two"); // stands still
     assert(e.lines(22000, 0) == Shown{});       // hidden after 5 s
-    e.update(playing("Song", "Artist", 16000, 30000), 30000);
+    e.update(report(playing("Song", "Artist", 16000, 30000)), 30000);
     assert(e.lines(30000, 0).lines[mid] == "line two");
-    e.update(playing("Song", "Artist", 50500, 31000), 31000); // seek
+    e.update(report(playing("Song", "Artist", 50500, 31000)), 31000); // seek
     assert(e.lines(31000, 0).lines[mid] == "the end");
-    e.update(playing("Next", "Artist", 0, 32000), 32000);
+    e.update(report(playing("Next", "Artist", 0, 32000)), 32000);
     assert(e.lines(32000, 0) == Shown{});
     e.clear();
     assert(e.lines(33000, 0) == Shown{} && !e.wanted(99000));
@@ -126,44 +128,44 @@ static void plainPlayer() {
 // Every sung line arrives as the title, "song · artist" as the artist.
 static void linePlayer() {
     Engine e;
-    e.update(playing("line one", "Song · Artist", 9000, 1000), 1000); // clock 1 s behind
+    e.update(report(playing("line one", "Song · Artist", 9000, 1000)), 1000); // clock 1 s behind
     const auto w = e.wanted(1000);
     assert(w && w->title == "Song" && w->artist == "Artist");
     assert(is(e.lines(1000, 0), searching, "", "line one", "")); // the phone's line until the answer
-    e.update(playing("line two", "Song · Artist", 9000, 1000), 6000);
+    e.update(report(playing("line two", "Song · Artist", 9000, 1000)), 6000);
     assert(!e.wanted(6000));
     assert(is(e.lines(6000, 0), searching, "line one", "line two", ""));
     e.found(*w, song(), 6000);
     assert(is(e.lines(6100, 0), timed, "line one", "line two", "chorus here"));
-    e.update(playing("chorus here", "Song · Artist", 9000, 1000), 11000);
+    e.update(report(playing("chorus here", "Song · Artist", 9000, 1000)), 11000);
     assert(is(e.lines(11000, 0), timed, "line two", "chorus here", "line four")); // the near one
     assert(e.lines(15900, 0).lines[mid] == "chorus here" && e.lines(16800, 0).lines[mid] == "line four"); // runs on
-    e.update(playing("words nobody knows", "Song · Artist", 9000, 1000), 17000);
+    e.update(report(playing("words nobody knows", "Song · Artist", 9000, 1000)), 17000);
     assert(e.lines(17000, 0).lines[mid] == "line four"); // the clock carries on
     // Another song.
-    e.update(playing("new words", "Other · Artist", 0, 20000), 20000);
+    e.update(report(playing("new words", "Other · Artist", 0, 20000)), 20000);
     assert(is(e.lines(20000, 0), phone, "", "new words", "") && e.wanted(20000)->title == "Other");
     e.found({"Other", "Artist", 0}, {}, 20000); // nothing found: the phone's own lines
-    e.update(playing("more words", "Other · Artist", 0, 20000), 24000);
+    e.update(report(playing("more words", "Other · Artist", 0, 20000)), 24000);
     assert(is(e.lines(23900, 0), ALLPLAY_LYRICS_MISSING, "new words", "more words", ""));
     assert(is(e.lines(24000, 0), phone, "new words", "more words", "")); // shown long enough
-    for (const char* line : {"third", "fourth", "fifth"}) e.update(playing(line, "Other · Artist", 0, 20000), 31000);
+    for (const char* line : {"third", "fourth", "fifth"}) e.update(report(playing(line, "Other · Artist", 0, 20000)), 31000);
     const auto all = e.lines(31000, 0);
     assert(is(all, phone, "fourth", "fifth", "") && all.lines[last - 2] == "third" && all.lines[last - 3] == "more words" &&
            all.lines[last - 4] == "new words" && all.lines[last - 5].empty());
-    for (const char* line : {"sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"}) e.update(playing(line, "Other · Artist", 0, 20000), 32000);
+    for (const char* line : {"sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth"}) e.update(report(playing(line, "Other · Artist", 0, 20000)), 32000);
     assert(e.lines(32000, 0).lines[0] == "more words" && e.lines(32000, 0).lines[last] == "twelfth"); // the oldest goes
 }
 
 // Name first, length and position a moment later.
 static void lateDetails() {
     Engine e;
-    e.update(playing("words", "First · Artist", 30000, 1000, 200000), 1000);
+    e.update(report(playing("words", "First · Artist", 30000, 1000, 200000)), 1000);
     assert(e.wanted(1000)->durationMs == 200000);
-    e.update(playing("line one", "Song · Artist", 30000, 1000, 200000), 90000); // still the old numbers
+    e.update(report(playing("line one", "Song · Artist", 30000, 1000, 200000)), 90000); // still the old numbers
     const auto early = e.wanted(90000);
     assert(early && early->title == "Song" && early->durationMs == 200000);
-    e.update(playing("line one", "Song · Artist", 9500, 90300, 60000), 90300);
+    e.update(report(playing("line one", "Song · Artist", 9500, 90300, 60000)), 90300);
     e.found(*early, {}, 90300);
     const auto w = e.wanted(90300);
     assert(w && w->durationMs == 60000);
@@ -176,7 +178,7 @@ static void lateDetails() {
 static void nothingFound() {
     for (const int why : {ALLPLAY_LYRICS_MISSING, ALLPLAY_LYRICS_OFFLINE, ALLPLAY_LYRICS_INSTRUMENTAL}) {
         Engine e;
-        e.update(playing("Song", "Artist", 0, 1000), 1000);
+        e.update(report(playing("Song", "Artist", 0, 1000)), 1000);
         assert(e.lines(1500, 0) == Shown{});
         const auto w = e.wanted(2000);
         e.found(*w, {}, 3000, why);
@@ -227,7 +229,7 @@ static void netease() {
 // A dot in a name is not a separator.
 static void dottedName() {
     Engine e;
-    e.update(playing("Beat It", "迈克尔·杰克逊", 0, 1000), 1000);
+    e.update(report(playing("Beat It", "迈克尔·杰克逊", 0, 1000)), 1000);
     assert(!e.wanted(5000));
     const auto w = e.wanted(7000);
     assert(w && w->title == "Beat It" && w->artist == "迈克尔·杰克逊");
@@ -263,15 +265,15 @@ static void sameSong() {
     // The length follows the name: the phone's line stays, the question is asked again.
     Engine e;
     auto n = playing("a one", "A · Artist", 50000, 1000);
-    e.update(n, 1000);
+    e.update(report(n), 1000);
     n.title = "b one";
     n.artist = "B · Artist";
-    e.update(n, 10000);
+    e.update(report(n), 10000);
     assert(e.wanted(10000));
     n.durationMs = 200000;
     n.elapsedMs = 300;
     n.elapsedAtMs = 10300;
-    e.update(n, 10300);
+    e.update(report(n), 10300);
     auto q = e.wanted(10300);
     assert(q && q->title == "B" && q->durationMs == 200000);
     assert(is(e.lines(10400, 0), searching, "", "b one", ""));
@@ -279,15 +281,15 @@ static void sameSong() {
     e.found(*q, song(), 10500);
     n.elapsedMs = 30000;
     n.elapsedAtMs = 40000;
-    e.update(n, 40000);
+    e.update(report(n), 40000);
     n.title = "b two";
     n.elapsedMs = 100;
     n.elapsedAtMs = 41000;
     n.trackId = 9;
-    e.update(n, 41000);
+    e.update(report(n), 41000);
     n.title = "b three";
     n.trackId = 10;
-    e.update(n, 42000);
+    e.update(report(n), 42000);
     assert(!e.wanted(60000) && e.lines(42000, 0).state == timed);
     // A player that gives every line its own number.
     Engine f;
@@ -295,19 +297,19 @@ static void sameSong() {
     n.app = "网易云音乐";
     n.album = "Artist";
     n.trackId = 1;
-    f.update(n, 1000);
+    f.update(report(n), 1000);
     n.title = "second line";
     n.trackId = 2;
     n.elapsedMs = 9000;
     n.elapsedAtMs = 5000;
-    f.update(n, 5000);
+    f.update(report(n), 5000);
     q = f.wanted(5000);
     assert(q && q->title == "Song" && q->artist == "Artist");
     n.title = "third line";
     n.trackId = 3;
     n.elapsedMs = 14000;
     n.elapsedAtMs = 10000;
-    f.update(n, 10000);
+    f.update(report(n), 10000);
     assert(!f.wanted(30000) && is(f.lines(10000, 0), searching, "second line", "third line", ""));
 }
 
@@ -318,25 +320,25 @@ static void liveMetadata() {
         n.app = "网易云音乐";
         n.album = "Artist";
         n.trackId = id;
-        e.update(n, 1000);
+        e.update(report(n), 1000);
         assert(!e.wanted(2000));
         n.elapsedMs = 7500;
         n.elapsedAtMs = 3990;
-        e.update(n, 3990); // iAP2 sent the position first
+        e.update(report(n), 3990); // iAP2 sent the position first
         n.title = "second line";
-        e.update(n, 4000);
+        e.update(report(n), 4000);
         const auto q = e.wanted(4000);
         assert(q && q->title == "Song" && q->artist == "Artist");
         assert(is(e.lines(4000, 0), searching, "first line", "second line", ""));
         e.found(*q, {}, 4200);
         n.title = "third line";
-        e.update(n, 9000);
+        e.update(report(n), 9000);
         assert(!e.wanted(20000) && is(e.lines(9000, 0), phone, "second line", "third line", ""));
         n.title = "new track";
         n.trackId = id ? id + 1 : 0;
         n.elapsedMs = 0;
         n.elapsedAtMs = 10000;
-        e.update(n, 10000);
+        e.update(report(n), 10000);
         assert(e.lines(10000, 0) == Shown{});
         auto next = e.wanted(18000);
         assert(next && next->title == "new track");
@@ -347,14 +349,14 @@ static void liveMetadata() {
         Engine e;
         auto n = playing("first line", artist, 8000, 1000);
         n.trackId = 12;
-        e.update(n, 1000);
+        e.update(report(n), 1000);
         n.title = "next line";
-        e.update(n, 3000);
+        e.update(report(n), 3000);
         auto q = e.wanted(3000);
         assert(q && q->title == "Song" && q->artist == "Artist");
         assert(is(e.lines(3000, 0), searching, "first line", "next line", ""));
         n.title = "another line";
-        e.update(n, 4000);
+        e.update(report(n), 4000);
         assert(!e.wanted(20000));
     }
     for (const char* artist : {"Song", "Artist - Song", "Artist"}) {
@@ -362,29 +364,91 @@ static void liveMetadata() {
         auto n = playing("Song", "Artist", 0, 1000);
         n.trackId = 42;
         n.album = "Artist";
-        e.update(n, 1000);
+        e.update(report(n), 1000);
         auto q = e.wanted(2200);
         assert(q);
         e.found(*q, song(), 2500);
         n.artist = artist;
         n.title = "line one";
-        e.update(n, 11000);
+        e.update(report(n), 11000);
         n.title = "line two";
-        e.update(n, 16000);
+        e.update(report(n), 16000);
         assert(!e.wanted(20000) && e.lines(16000, 0).song == "Song · Artist");
         assert(e.lines(16000, 0).state == timed);
     }
     Engine e;
     auto n = playing("Ordinary", "Run-DMC", 8000, 1000);
     n.trackId = 12;
-    e.update(n, 1000);
+    e.update(report(n), 1000);
     auto q = e.wanted(2000);
     assert(q && q->artist == "Run-DMC");
     n.title = "Different";
     n.durationMs += 4000;
-    e.update(n, 3000);
+    e.update(report(n), 3000);
     auto next = e.wanted(10000);
     assert(next && next->title == "Different" && next->artist == "Run-DMC");
+}
+
+// The same pause and seeks with a player that sends every line as the title.
+static void linePlayerStops() {
+    Engine e;
+    auto n = playing("line one", "Song · Artist", 10200, 1000);
+    e.update(report(n), 1000);
+    e.found(*e.wanted(1000), song(), 1000);
+    assert(e.lines(1000, 0).lines[mid] == "line one");
+    n.playback = NowPlaying::Playback::Paused;
+    e.update(report(n), 3000);
+    assert(e.lines(7900, 0).lines[mid] == "line one"); // stands still, although line two is due
+    assert(e.lines(8000, 0) == Shown{});
+    n.playback = NowPlaying::Playback::Playing;
+    e.update(report(n), 60000);
+    assert(e.lines(60000, 0).lines[mid] == "line one");
+    assert(e.lines(63200, 0).lines[mid] == "line one"); // due, but the phone gets 0.7 s to say so
+    assert(e.lines(63800, 0).lines[mid] == "line two"); // the pause does not count
+    // Ahead, where the chorus comes a second time. The new line follows the position.
+    n.elapsedMs = 45500;
+    n.elapsedAtMs = 64000;
+    e.update(report(n), 64000);
+    assert(e.lines(64000, 0).lines[mid] == "chorus here" && e.lines(64000, 0).lines[mid + 1] == "the end");
+    n.title = "chorus here";
+    e.update(report(n), 64200);
+    assert(e.lines(64200, 0).lines[mid + 1] == "the end");
+    // And back, also to the start, with the same lyrics.
+    n.elapsedMs = 17000;
+    n.elapsedAtMs = 65000;
+    e.update(report(n), 65000);
+    assert(e.lines(65000, 0).lines[mid] == "line two");
+    n.title = "line two";
+    e.update(report(n), 65100);
+    assert(is(e.lines(65100, 0), timed, "line one", "line two", "chorus here"));
+    n.elapsedMs = 0;
+    n.elapsedAtMs = 66000;
+    e.update(report(n), 66000);
+    assert(e.lines(66000, 0).lines[mid + 1] == "line one" && !e.wanted(90000));
+}
+
+// What the phone really sends: only the fields that changed. A line must not
+// take the artist, the length or the position of the song with it.
+static void partialMessages() {
+    using core::iap2::Params;
+    NowPlayingTracker phone;
+    Engine e;
+    const auto send = [&](const Params& item, const Params& playback, uint64_t ms) {
+        assert(phone.receive(Params().group(0, item).group(1, playback).encode(), ms));
+        e.update(report(phone.state()), ms);
+    };
+    send(Params().str(1, "line one").u32(4, 60000).str(12, "Song · Artist"), Params().u8(0, 1).u32(1, 10200), 1000);
+    const auto w = e.wanted(1000);
+    assert(w && w->title == "Song" && w->artist == "Artist" && w->durationMs == 60000);
+    e.found(*w, song(), 1200);
+    send(Params().str(1, "line two"), {}, 6000);
+    assert(!e.wanted(20000) && is(e.lines(6000, 0), timed, "line one", "line two", "chorus here"));
+    send({}, Params().u8(0, 2), 7000); // paused
+    assert(e.lines(11000, 0).lines[mid] == "line two" && e.lines(12000, 0) == Shown{});
+    send({}, Params().u8(0, 1), 20000);
+    assert(e.lines(20000, 0).lines[mid] == "line two");
+    send(Params().str(1, "first words").str(12, "Other · Artist"), {}, 21000);
+    assert(e.lines(21000, 0).lines[last] == "first words" && e.wanted(21000)->title == "Other");
 }
 
 int main(int argc, char** argv) {
@@ -393,6 +457,8 @@ int main(int argc, char** argv) {
     matching();
     plainPlayer();
     linePlayer();
+    linePlayerStops();
+    partialMessages();
     lateDetails();
     dottedName();
     liveMetadata();

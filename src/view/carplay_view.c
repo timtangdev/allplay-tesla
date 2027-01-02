@@ -28,8 +28,9 @@
 #include "present_clock.h"
 #endif
 #include "drive_hud.h"
-#include "carplay_page.h"
-#include "lyrics_layout.h"
+#include "page_watch.h"
+#include "lyrics_preferences.h"
+#include "lyrics_view.h"
 
 enum { DOWN = ALLPLAY_DOWN, MOVE = ALLPLAY_MOVE, UP = ALLPLAY_UP, CANCEL = ALLPLAY_CANCEL };
 enum { NARROW = CARPLAY_NARROW, WIDE = CARPLAY_WIDE, BESIDE_PANEL = 1816,
@@ -55,22 +56,6 @@ typedef struct {
     int64_t deadline, next, controls_until;
     int mode, pressed, position, duration;
 } ParkOverlay;
-
-typedef struct { Picture panel, words; } LyricsPicture;
-
-typedef struct {
-    Atom atom;
-    LyricsText text, shown; // from the receiver, in the picture
-    LyricsPicture picture, old;
-    Picture underlay;
-    Rect area;
-    LyricsStyle style;
-    int64_t fade_from, drawn, next_sample, candidate_since;
-    bool sliding; // from `from` to `shown`, one line further
-    LyricsText from;
-    bool fading, unsampled; // a frame came too soon after the last look at the page
-    CarplayPage page, candidate;
-} LyricsView;
 
 typedef struct {
     Display *d;
@@ -103,10 +88,12 @@ typedef struct {
     StatsHud hud;
     DriveHud drive;
     LyricsView lyrics;
+    LyricsAtoms lyrics_atoms;
+    PageWatch page;
     ParkOverlay park;
     bool pacing_off;
     Atom layout_atom, request_atom, touch_atom, restore_atom, fixed_size_atom, geofence_atom;
-    Atom speed_hud_atom, speed_place_atom, lyrics_settings_atom, lyrics_style_atom, lyrics_player_atom, media_card_atom, status_settings_atom, status_text_atom;
+    Atom speed_hud_atom, speed_place_atom, media_card_atom, status_settings_atom, status_text_atom;
     Atom ota_atom, ota_status_atom;
     Atom settings_request_atom;
     unsigned long last_settings_request;
@@ -522,191 +509,55 @@ static void present_speed(View *v, bool full) {
     if (!full) submit_region(v, box.x, box.y, box.w, box.h);
 }
 
-enum { LYRICS_FADE_MS = 180, LYRICS_SLIDE_MS = 320, PAGE_SAMPLE_MS = 250 };
-
 // Whether lyrics can be shown at all. Which page it is matters to the button, too.
 static bool lyrics_possible(const View *v) {
     return overlay_ready(v) && v->settings.lyrics.enabled && v->settings.bar.position == SETTINGS_RAIL &&
            (full_view(v) || narrow_view(v));
 }
 
-// Where the lyrics go: on the phone's player and on other pages in the place the
-// user chose there with the button.
-static bool lyrics_area(const View *v, Rect *area, LyricsStyle *style) {
-    const AllPlayLyricsSettings *s = &v->settings.lyrics;
-    const bool full = full_view(v), player = v->lyrics.page == PAGE_PLAYER;
-    const unsigned place = player ? s->player : full ? s->full : s->narrow;
-    if (!lyrics_possible(v) || place == (player ? ALLPLAY_LYRICS_NOT_PLAYER : ALLPLAY_LYRICS_HIDDEN)) return false;
-    const Rect r = v->fit;
-    const int limit = content_height(v) - 8;
-    const LyricsArea a = lyrics_layout(s, full, player, place, r.w, r.h, limit - r.y, style);
-    *area = (Rect){r.x + a.x, r.y + a.y, a.w, a.h};
-    return player || (area->y >= 0 && area->y + area->h <= limit);
-}
-
-// Every step-th pixel of a part of the picture, 0xRRGGBB, before anything is drawn on top.
-static bool grab_pixels(View *v, Rect r, int step, uint32_t *out) {
-    XErrorHandler previous = XSetErrorHandler(drive_hud_silent_error);
-    XImage *image = XGetImage(v->d, v->back_pixmap, r.x, r.y, r.w, r.h, AllPlanes, ZPixmap);
-    XSync(v->d, False);
-    XSetErrorHandler(previous);
-    if (!image) return false;
-    for (int y = 0; y < r.h; ++y)
-        for (int x = 0; x < r.w; x += step) *out++ = (uint32_t)XGetPixel(image, x, y);
-    XDestroyImage(image);
-    return true;
-}
-
 // The narrow view shows lyrics inside an app only. Its home screen has cards
-// down there, and the music card shows the line already. Nothing but the
-// picture tells the pages apart.
-static void sample_page(View *v) {
-    LyricsView *l = &v->lyrics;
-    const int64_t now = view_time_us() / 1000;
+// down there, and the music card shows the line already.
+static LyricsFrame lyrics_frame(const View *v) {
+    const Rect r = v->fit;
     const bool full = full_view(v);
-    l->unsampled = false;
-    if (!lyrics_possible(v) || l->text.state == ALLPLAY_LYRICS_NONE) return;
-    l->unsampled = now < l->next_sample;
-    if (l->unsampled) return;
-    l->next_sample = now + PAGE_SAMPLE_MS;
-    static uint32_t icon[PAGE_SAMPLE_W * PAGE_SAMPLE_H], strip[PAGE_BAR_MAX];
-    if (!grab_pixels(v, (Rect){PAGE_X, v->window.h - PAGE_UP, PAGE_SAMPLE_W, PAGE_SAMPLE_H}, 1, icon)) return;
-    CarplayPage page = carplay_page(icon);
-    // The player can also have a nine-dot shortcut. Check its bar in both cases.
-    const Rect f = v->fit;
-    const PageBox box = full ? page_bar_full : page_bar_narrow;
-    const Rect r = {f.x + (int)(f.w * box.x), f.y + (int)(f.h * box.y), (int)(f.w * box.w), (int)(f.h * box.h)};
-    const int columns = (r.w + PAGE_BAR_STEP - 1) / PAGE_BAR_STEP;
-    if (columns * r.h <= PAGE_BAR_MAX && grab_pixels(v, r, PAGE_BAR_STEP, strip) &&
-        carplay_player_bar(strip, columns, r.h)) page = PAGE_PLAYER;
-    if (page != l->candidate) {
-        l->candidate = page;
-        l->candidate_since = now;
-    }
+    return (LyricsFrame){.d = v->d, .win = v->win, .back = v->back, .target = v->target,
+                         .video = {r.x, r.y, r.w, r.h}, .limit = content_height(v) - 8, .full = full,
+                         .player = v->page.page == PAGE_PLAYER, .covered = !full && v->page.page < PAGE_APP,
+                         .settings = &v->settings.lyrics};
 }
 
-// A page counts once it was there for two samples, also without a new frame.
-static void confirm_page(View *v) {
+static void present_lyrics(View *v, bool full) {
+    if (!lyrics_possible(v)) return;
+    const LyricsFrame frame = lyrics_frame(v);
+    lyrics_present(&v->lyrics, &frame, full);
+}
+
+static void watch_page(View *v) {
     static const char *const names[] = {"unknown", "home", "app", "player"};
-    LyricsView *l = &v->lyrics;
-    if (l->candidate == l->page || view_time_us() / 1000 < l->candidate_since + PAGE_SAMPLE_MS) return;
-    l->page = l->candidate;
-    if (v->settings.on_player != (l->page == PAGE_PLAYER)) { // the button shows the place there
-        v->settings.on_player = l->page == PAGE_PLAYER;
+    const Rect r = v->fit;
+    v->page.unsampled = false;
+    if (lyrics_possible(v) && v->lyrics.text.state != ALLPLAY_LYRICS_NONE)
+        page_watch_sample(&v->page, v->d, v->back_pixmap, v->window.h, r.x, r.y, r.w, r.h, full_view(v),
+                          view_time_us() / 1000);
+    if (!page_watch_confirm(&v->page, view_time_us() / 1000)) return;
+    if (v->settings.on_player != (v->page.page == PAGE_PLAYER)) { // the button shows the place there
+        v->settings.on_player = v->page.page == PAGE_PLAYER;
         update_overlay(v);
     }
-    fprintf(stderr, "[Lyrics] page=%s\n", names[l->page]);
-}
-
-// A part of the lyrics, or a moment of the way to the next line.
-static Picture lyrics_part(View *v, Rect r, int part, double slide) {
-    const LyricsText *t = &v->lyrics.shown;
-    XRenderPictFormat *fmt = XRenderFindStandardFormat(v->d, PictStandardARGB32);
-    if (lyrics_empty(t) || !fmt) return None;
-    Pixmap pix = XCreatePixmap(v->d, v->win, r.w, r.h, fmt->depth);
-    cairo_surface_t *surface = cairo_xlib_surface_create_with_xrender_format(
-        v->d, pix, DefaultScreenOfDisplay(v->d), fmt, r.w, r.h);
-    cairo_t *c = cairo_create(surface);
-    cairo_set_operator(c, CAIRO_OPERATOR_CLEAR);
-    cairo_paint(c);
-    cairo_set_operator(c, CAIRO_OPERATOR_OVER);
-    if (slide < 1) lyrics_slide(c, &v->lyrics.from, t, r.w, r.h, &v->lyrics.style, slide);
-    else lyrics_draw(c, t, r.w, r.h, &v->lyrics.style, part);
-    const cairo_status_t status = cairo_status(c);
-    cairo_destroy(c);
-    cairo_surface_destroy(surface);
-    const Picture picture = status == CAIRO_STATUS_SUCCESS ? XRenderCreatePicture(v->d, pix, fmt, 0, NULL) : None;
-    XFreePixmap(v->d, pix);
-    return picture;
-}
-
-static void free_picture(View *v, Picture *picture) {
-    if (*picture) XRenderFreePicture(v->d, *picture);
-    *picture = None;
-}
-
-static void free_lyrics(View *v, LyricsPicture *picture) {
-    free_picture(v, &picture->panel);
-    free_picture(v, &picture->words);
-}
-
-static void composite_faded(View *v, Picture picture, Rect r, double level) {
-    if (!picture || level <= 0) return;
-    const XRenderColor color = {0, 0, 0, (unsigned short)(level * 0xffff)};
-    const Picture mask = level < 1 ? XRenderCreateSolidFill(v->d, &color) : None;
-    XRenderComposite(v->d, PictOpOver, picture, mask, v->back, 0, 0, 0, 0, r.x, r.y, r.w, r.h);
-    if (mask) XRenderFreePicture(v->d, mask);
-}
-
-// Like the speed, a new line between two video frames only repaints its own
-// area from a saved crop.
-static void present_lyrics(View *v, bool full) {
-    LyricsView *l = &v->lyrics;
-    Rect r;
-    LyricsStyle style;
-    if (!lyrics_area(v, &r, &style)) return;
-    const int64_t now = view_time_us() / 1000;
-    if (memcmp(&r, &l->area, sizeof r) || style.size != l->style.size ||
-        style.after != l->style.after || style.shade != l->style.shade || style.fit != l->style.fit) {
-        free_lyrics(v, &l->picture);
-        free_lyrics(v, &l->old);
-        free_picture(v, &l->underlay);
-        memset(&l->shown, 0, sizeof l->shown);
-        l->sliding = false;
-        l->area = r;
-        l->style = style;
-    }
-    if (full) {
-        if (!l->underlay) l->underlay = rgb_picture(v, r.w, r.h);
-        XRenderComposite(v->d, PictOpSrc, v->back, None, l->underlay, r.x, r.y, 0, 0, 0, 0, r.w, r.h);
-    } else if (!l->underlay) return;
-    static const LyricsText nothing;
-    const LyricsText *text = full_view(v) || l->page >= PAGE_APP ? &l->text : &nothing;
-    if (memcmp(text, &l->shown, sizeof *text)) {
-        free_lyrics(v, &l->old);
-        l->old = l->picture;
-        l->sliding = l->old.words && lyrics_next(&l->shown, text);
-        if (l->sliding) l->from = l->shown;
-        l->shown = *text;
-        l->picture = (LyricsPicture){lyrics_part(v, r, LYRICS_PANEL, 1), lyrics_part(v, r, LYRICS_WORDS, 1)};
-        l->fade_from = now;
-    }
-    const double level = (double)(now - l->fade_from) / (l->sliding ? LYRICS_SLIDE_MS : LYRICS_FADE_MS);
-    l->drawn = now;
-    if (!full) XRenderComposite(v->d, PictOpSrc, l->underlay, None, v->back, 0, 0, 0, 0, r.x, r.y, r.w, r.h);
-    if (level >= 1) free_lyrics(v, &l->old);
-    if (l->sliding && level < 1) {
-        Picture moment = lyrics_part(v, r, 0, level * level * (3 - 2 * level));
-        composite_faded(v, moment, r, 1);
-        free_picture(v, &moment);
-    } else {
-        l->sliding = false;
-        // The panel stays. The old words go before the new ones come, two lines on
-        // top of each other cannot be read.
-        if (l->picture.panel) composite_faded(v, l->picture.panel, r, l->old.panel || level > 1 ? 1 : level);
-        else composite_faded(v, l->old.panel, r, 1 - level);
-        composite_faded(v, l->old.words, r, 1 - 2 * level);
-        const double words = l->old.words ? 2 * level - 1 : level;
-        composite_faded(v, l->picture.words, r, words < 1 ? words : 1);
-    }
-    l->fading = level < 1;
-    if (!full) submit_region(v, r.x, r.y, r.w, r.h);
+    fprintf(stderr, "[Lyrics] page=%s\n", names[v->page.page]);
 }
 
 static void present(View *v);
 
 // Finish a fade or a page change when the phone sends no frames.
 static void lyrics_tick(View *v, int *timeout) {
-    LyricsView *l = &v->lyrics;
-    Rect r;
-    LyricsStyle style;
     if (!lyrics_possible(v)) return;
     for (int pass = 0; pass < 2; ++pass) {
         const int64_t now = view_time_us() / 1000;
+        const LyricsFrame frame = lyrics_frame(v);
         // Running video gets its sample with the next frame, before this is due.
-        const int64_t page = l->candidate != l->page ? l->candidate_since + PAGE_SAMPLE_MS :
-                             l->unsampled ? l->next_sample + PAGE_SAMPLE_MS / 2 : 0;
-        int64_t due = l->fading && lyrics_area(v, &r, &style) ? l->drawn + 16 : 0;
+        const int64_t page = page_watch_due(&v->page);
+        int64_t due = lyrics_due(&v->lyrics, &frame);
         if (page && (!due || page < due)) due = page;
         if (!due) return;
         if (due > now) {
@@ -715,28 +566,16 @@ static void lyrics_tick(View *v, int *timeout) {
         }
         if (due == page) present(v); // the lyrics may move, so the whole picture
         else present_lyrics(v, false);
-        if (!l->underlay && due != page) return;
+        if (!v->lyrics.underlay && due != page) return;
     }
 }
 
 static void read_lyrics(View *v) {
-    LyricsView *l = &v->lyrics;
-    Atom type = None;
-    int format = 0;
-    unsigned long count = 0, extra = 0;
-    unsigned char *data = NULL;
-    static LyricsText text;
-    memset(&text, 0, sizeof text);
-    if (XGetWindowProperty(v->d, DefaultRootWindow(v->d), l->atom, 0, sizeof text / 4 + 4, False, AnyPropertyType,
-                           &type, &format, &count, &extra, &data) == Success && data && format == 8)
-        lyrics_parse(&text, (const char *)data, count);
-    if (data) XFree(data);
-    if (!memcmp(&text, &l->text, sizeof text)) return;
-    l->text = text;
-    if (v->settings.lyrics_state != text.state) {
+    if (!lyrics_receive(&v->lyrics, v->d)) return;
+    if (v->settings.lyrics_state != v->lyrics.text.state) {
         // The button next to the picture tells how the search went, too.
         const int before = settings_lyrics_result(&v->settings);
-        v->settings.lyrics_state = text.state;
+        v->settings.lyrics_state = v->lyrics.text.state;
         if (before != settings_lyrics_result(&v->settings) && !v->settings.open) {
             update_overlay(v);
             present(v);
@@ -770,8 +609,7 @@ static void present(View *v) {
         fill_background(v, 0, r.y + r.h, w, h - r.y - r.h);
         fill_background(v, 0, r.y, r.x, r.h);
         fill_background(v, r.x + r.w, r.y, w - r.x - r.w, r.h);
-        sample_page(v);
-        confirm_page(v);
+        watch_page(v);
         compose_toolbar(v);
         present_lyrics(v, true);
         present_speed(v, true);
@@ -1200,31 +1038,10 @@ static bool settings_touch(View *v, int phase, long x, long y) {
                             32, PropModeReplace, (const unsigned char *)&value, 1);
             XFlush(v->d);
         }
-        const AllPlayLyricsSettings *chosen = &v->settings.lyrics;
-        if (v->lyrics_settings_atom &&
-            (lyrics.enabled != chosen->enabled || lyrics.full != chosen->full ||
-             lyrics.narrow != chosen->narrow || lyrics.delay != chosen->delay)) {
-            const unsigned long values[] = {chosen->enabled, chosen->full, chosen->narrow,
-                                            (unsigned long)(chosen->delay + ALLPLAY_LYRICS_MAX_DELAY)};
-            XChangeProperty(v->d, DefaultRootWindow(v->d), v->lyrics_settings_atom, XA_CARDINAL,
-                            32, PropModeReplace, (const unsigned char *)values, 4);
-            XFlush(v->d);
-            if (lyrics.enabled != chosen->enabled || lyrics.delay != chosen->delay)
-                printf("lyrics %d %d\n", chosen->enabled, chosen->delay);
-        }
-        if (v->lyrics_style_atom && (lyrics.size != chosen->size || lyrics.lines != chosen->lines ||
-                                     lyrics.shade != chosen->shade)) {
-            const unsigned long values[] = {chosen->size, chosen->lines, chosen->shade};
-            XChangeProperty(v->d, DefaultRootWindow(v->d), v->lyrics_style_atom, XA_CARDINAL,
-                            32, PropModeReplace, (const unsigned char *)values, 3);
-            XFlush(v->d);
-        }
-        if (v->lyrics_player_atom && lyrics.player != chosen->player) {
-            const unsigned long value = chosen->player;
-            XChangeProperty(v->d, DefaultRootWindow(v->d), v->lyrics_player_atom, XA_CARDINAL,
-                            32, PropModeReplace, (const unsigned char *)&value, 1);
-            XFlush(v->d);
-        }
+        lyrics_save(v->d, &v->lyrics_atoms, &lyrics, &v->settings.lyrics);
+        if (v->lyrics_atoms.settings && (lyrics.enabled != v->settings.lyrics.enabled ||
+                                         lyrics.delay != v->settings.lyrics.delay))
+            printf("lyrics %d %d\n", v->settings.lyrics.enabled, v->settings.lyrics.delay);
         if (v->media_card_atom && media_card != v->settings.media_card) {
             const unsigned long value = v->settings.media_card;
             XChangeProperty(v->d, DefaultRootWindow(v->d), v->media_card_atom, XA_CARDINAL,
@@ -1918,14 +1735,7 @@ int main(int argc, char **argv) {
         v.settings.speed_mode = allplay_read_choice(d, v.speed_hud_atom, ALLPLAY_SPEED_MODES, ALLPLAY_SPEED_FULL);
         v.speed_place_atom = XInternAtom(d, ALLPLAY_SPEED_PLACE_ATOM, False);
         v.settings.speed_place = allplay_read_choice(d, v.speed_place_atom, ALLPLAY_SPEED_PLACES, ALLPLAY_SPEED_BAR);
-        v.lyrics_settings_atom = XInternAtom(d, ALLPLAY_LYRICS_SETTINGS_ATOM, False);
-        v.lyrics_style_atom = XInternAtom(d, ALLPLAY_LYRICS_STYLE_ATOM, False);
-        v.settings.lyrics = allplay_read_lyrics(d, v.lyrics_settings_atom, v.lyrics_style_atom,
-                                                XInternAtom(d, ALLPLAY_LYRICS_STYLE_V1_ATOM, False));
-        v.lyrics_player_atom = XInternAtom(d, ALLPLAY_LYRICS_PLAYER_ATOM, False);
-        v.settings.lyrics.player = allplay_read_choice(d, v.lyrics_player_atom, ALLPLAY_LYRICS_PLAYERS,
-                                                       ALLPLAY_LYRICS_ON_COVER);
-        if (v.settings.lyrics.player == 2) v.settings.lyrics.player = ALLPLAY_LYRICS_ON_COVER;
+        v.settings.lyrics = lyrics_load(d, &v.lyrics_atoms);
         v.media_card_atom = XInternAtom(d, ALLPLAY_MEDIA_CARD_ATOM, False);
         v.settings.media_card = allplay_read_media_card(d, v.media_card_atom);
         v.status_settings_atom = XInternAtom(d, ALLPLAY_STATUS_SETTINGS_ATOM, False);
@@ -1953,7 +1763,7 @@ int main(int argc, char **argv) {
         printf("layout %d 0\n", NARROW);
         if (v.qtcar_native) {
             if (v.media_card_atom) printf("mediacard %d 0\n", v.settings.media_card);
-            if (v.lyrics_settings_atom) printf("lyrics %d %d\n", v.settings.lyrics.enabled, v.settings.lyrics.delay);
+            if (v.lyrics_atoms.settings) printf("lyrics %d %d\n", v.settings.lyrics.enabled, v.settings.lyrics.delay);
             v.touch_atom = XInternAtom(d, ALLPLAY_TOUCH_ATOM, False);
             XSetSelectionOwner(d, v.touch_atom, v.win, CurrentTime);
             v.ota_atom = XInternAtom(d, ALLPLAY_OTA_ATOM, False);
@@ -1978,9 +1788,7 @@ int main(int argc, char **argv) {
 #endif
     int status = run(&v, close_atom, protocols, input);
     drive_hud_close(&v.drive);
-    free_lyrics(&v, &v.lyrics.picture);
-    free_lyrics(&v, &v.lyrics.old);
-    free_picture(&v, &v.lyrics.underlay);
+    lyrics_close(&v.lyrics, d);
     settings_clear_hotspot_info(&v.settings);
 #ifdef ALLPLAY_PRESENT_CLOCK
     present_clock_close(&v.clock);

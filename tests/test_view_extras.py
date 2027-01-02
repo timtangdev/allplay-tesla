@@ -348,6 +348,20 @@ def lyrics():
         v.wait_for(lambda: 0xFFFFFF in colors(strip(NARROW_LYRICS)))
         v.wait_for(lambda: still(NARROW_LYRICS))
         save(pixmap, "lyrics-narrow")
+        # The settings page covers them. What the receiver sends meanwhile shows afterwards.
+        usual = strip(NARROW_LYRICS)
+        publish(b"_ALLPLAY_SETTINGS_REQUEST_V1", 1)
+        v.wait_for(lambda: v.pixel(pixmap, 20, 510) == 0xF4F5F6)
+        behind = strip(NARROW_LYRICS)
+        publish_text(lines, words(1, "a", "b", "上一句", "设置页打开时的这一句", "下一句", "c", "d"))
+        v.time.sleep(.3)
+        assert strip(NARROW_LYRICS) == behind
+        v.root_click(win, 86, 66 + OFFSET, left)
+        v.wait_for(lambda: v.pixel(pixmap, 590, 510) == 0x1A3881)
+        v.wait_for(lambda: 0xFFFFFF in colors(strip(NARROW_LYRICS)) and still(NARROW_LYRICS))
+        assert strip(NARROW_LYRICS) != usual
+        publish_text(lines, normal)
+        v.wait_for(lambda: strip(NARROW_LYRICS) == usual)
         page(p, pixmap, 0x1A3882, home=True)   # the home screen has cards there
         v.wait_for(lambda: colors(strip(NARROW_LYRICS)) == {0x1A3882})
         save(pixmap, "lyrics-narrow-home")

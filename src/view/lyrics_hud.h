@@ -9,7 +9,6 @@
 #include <stdio.h>
 #include <string.h>
 #include "carplay_controls.h"
-#include "layout_protocol.h"
 #include "lyrics_settings.h"
 
 typedef struct {

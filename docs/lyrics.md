@@ -125,11 +125,13 @@
 
 ## 修改代码
 
+歌词分成几个独立的部分，互相只通过很小的接口联系，改一处不用动其他地方：
+
 | 想改什么 | 看这里 |
 | -------- | ------ |
-| 增加或调整歌词来源 | [lyrics_service.cpp](../src/receiver/lyrics/lyrics_service.cpp) |
+| 增加或调整歌词来源 | [lyrics_sources.cpp](../src/receiver/lyrics/lyrics_sources.cpp) |
 | 识别歌曲、对时 | [lyrics.cpp](../src/receiver/lyrics/lyrics.cpp) |
 | 位置 | [lyrics_layout.h](../src/view/lyrics_layout.h) |
 | 样式和动画 | [lyrics_hud.h](../src/view/lyrics_hud.h) |
 
-实现细节见[开发文档](../DEVELOPMENT.md#歌词增强)。
+完整的分工和实现细节见[开发文档](../DEVELOPMENT.md#歌词增强)。

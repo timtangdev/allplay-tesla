@@ -18,6 +18,7 @@
 #include "park_routes.h"
 #endif
 #include "audio_output.h"
+#include "lyrics/lyrics_report.h"
 #include "lyrics/lyrics_service.h"
 #include "media_panel/media_panel.h"
 #include "microphone.h"
@@ -518,6 +519,15 @@ struct Pump {
 #ifdef ALLPLAY_RECEIVER_TOUCH_TEST
         // Simulate the same failed frame as a VA readback error on loopback.
         if (action == "test-fallback") { video.requestSoftware(video.snapshot().source); return; }
+        if (action == "test-song") { // what the phone reports over iAP2
+            allplay::NowPlaying now;
+            now.title = "a line";
+            now.artist = "Song " + std::to_string(a) + " · Artist";
+            now.durationMs = 200000;
+            now.playback = allplay::NowPlaying::Playback::Playing;
+            lyrics.update(allplay::lyrics::report(now));
+            return;
+        }
 #endif
         if (action == "timing") {
             rawTiming = nativeTags && a == 1 && b == 0;
@@ -781,7 +791,11 @@ int receive([[maybe_unused]] const char* state, bool service) {
     allplay::VehicleInputs inputs;
     allplay::media_panel::MediaPanelBridge card(18466, 9001, allplay::media_panel::streaming_refused); // outlives the receiver and its callbacks
 #ifdef ALLPLAY_RECEIVER_TOUCH_TEST
-    allplay::lyrics::LyricsService lyrics(nullptr); // never started
+    allplay::lyrics::LyricsService lyrics( // no network, and the lines go to the log
+        [](const std::string&, std::string&, const std::atomic<bool>&) { return allplay::lyrics::LyricsService::Result::Failed; },
+        [](const allplay::lyrics::Shown& shown) {
+            std::fprintf(stderr, "test lyrics state=%d song=%s\n", shown.state, shown.song.c_str());
+        });
 #else
     allplay::lyrics::LyricsService lyrics(allplay::lyrics::LyricsService::fetchHttps,
                                           allplay::lyrics::showOnRootWindow());
@@ -856,7 +870,7 @@ int receive([[maybe_unused]] const char* state, bool service) {
     inputs.configure(cfg);
     cfg.projectionServices.nowPlaying = [&card, &lyrics](const allplay::NowPlaying& now) {
         card.update_now_playing(now);
-        lyrics.update(now);
+        lyrics.update(allplay::lyrics::report(now));
     };
     cfg.projectionServices.artwork = [&card](const std::vector<uint8_t>& jpeg) { card.update_artwork(jpeg); };
 #ifdef ALLPLAY_PARK_VIDEO
@@ -881,8 +895,8 @@ int receive([[maybe_unused]] const char* state, bool service) {
 #ifndef ALLPLAY_RECEIVER_TOUCH_TEST
     recoverMediaRoute();
     card.start();
-    lyrics.start();
 #endif
+    lyrics.start();
 #ifdef ALLPLAY_PARK_VIDEO
     std::fprintf(stderr, "[ParkVideo] discovery=iap2 bonjour=%d port=%u screen=%dx%d maxFPS=%d "
                  "physical_mm=%ux%u split=%dx%d\n", int(cfg.enableAvahi), unsigned(rx.port()),

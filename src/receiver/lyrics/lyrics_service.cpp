@@ -52,7 +52,7 @@ void LyricsService::calling(bool active) {
     wake_.notify_all();
 }
 
-void LyricsService::update(const NowPlaying& now) {
+void LyricsService::update(const Report& now) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         engine_.update(now, nowMs());
@@ -104,59 +104,6 @@ void LyricsService::showLoop() {
     if (show_) show_({});
 }
 
-LyricsService::Result LyricsService::lookup(const Song& song, Answer& answer) {
-    struct Source {
-        const char* name;
-        decltype(&neteaseSearches) searches;
-        decltype(&neteaseMatches) matches;
-        decltype(&neteaseWords) words;
-        decltype(&neteaseChoose) choose;
-    };
-    static constexpr Source sources[] = {
-        {"netease", neteaseSearches, neteaseMatches, neteaseWords, neteaseChoose},
-        {"soda", sodaSearches, sodaMatches, sodaWords, sodaChoose},
-    };
-    bool failed = false, answered = false;
-    std::string body;
-    for (const auto& source : sources) {
-        bool broken = false;
-        for (const auto& search : source.searches(song)) {
-            auto result = fetch_(search, body, drop_);
-            if (result == Result::Stopped) return result;
-            int count = 0;
-            const auto ids = result == Result::Ok ? source.matches(body, song, &count) : std::nullopt;
-            if (!ids) { broken = true; break; }
-            answer.candidates += count;
-            for (const auto& id : *ids) {
-                result = fetch_(source.words(id), body, drop_);
-                if (result == Result::Stopped) return result;
-                auto words = result == Result::Ok ? source.choose(body) : std::nullopt;
-                if (!words) { broken = true; break; }
-                if (words->lines.empty() && !words->instrumental) continue;
-                answer.lines = std::move(words->lines);
-                if (words->instrumental) answer.why = ALLPLAY_LYRICS_INSTRUMENTAL;
-                answer.source = source.name;
-                return Result::Ok;
-            }
-            if (broken || !ids->empty()) break;
-        }
-        (broken ? failed : answered) = true;
-    }
-    for (const auto& url : searches(song)) {
-        const auto result = fetch_(url, body, drop_);
-        if (result == Result::Stopped) return result;
-        if (result == Result::Failed) { failed = true; break; }
-        int count = 0;
-        answer.lines = choose(body, song, &count);
-        answer.candidates += count;
-        if (answer.lines.empty()) continue;
-        answer.source = "lrclib";
-        return Result::Ok;
-    }
-    if (failed && !answered) answer.why = ALLPLAY_LYRICS_OFFLINE;
-    return failed ? Result::Failed : Result::Ok;
-}
-
 void LyricsService::lookupLoop() {
     std::unique_lock<std::mutex> lock(mu_);
     while (true) {
@@ -169,7 +116,7 @@ void LyricsService::lookupLoop() {
             lock.unlock();
             const auto begin = Clock::now();
             Answer answer;
-            const auto result = lookup(song, answer);
+            const auto result = lookup(song, fetch_, drop_, answer);
             // Never the song: what somebody listens to does not belong in a log.
             std::fprintf(stderr, "[Lyrics] lookup result=%s source=%s lines=%zu candidates=%d ms=%lld attempt=%d\n",
                          result == Result::Stopped ? "dropped" : result == Result::Failed ? "failed" :

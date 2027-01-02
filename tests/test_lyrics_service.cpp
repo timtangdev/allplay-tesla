@@ -1,3 +1,4 @@
+#include "lyrics/lyrics_report.h"
 #include "lyrics/lyrics_service.h"
 
 #include <cassert>
@@ -80,7 +81,7 @@ int main() {
     const auto full = [&] { return wait(timed, "before", "during", "after"); };
     service.start();
     assert(wait(none));
-    service.update(song("during", "Known"));
+    service.update(report(song("during", "Known")));
     std::this_thread::sleep_for(200ms);
     assert(wait(none) && requests == 0 && near == 0); // switched off: nothing leaves the car
     service.configure(true, 0);
@@ -89,22 +90,51 @@ int main() {
     assert(wait(none));
     service.calling(false);
     assert(full());
+    // Another song and a pause during a call: nothing shows, and afterwards the new song does.
+    service.calling(true);
+    assert(wait(none));
+    auto call = song("two", "Near");
+    service.update(report(call));
+    call.playback = NowPlaying::Playback::Paused;
+    service.update(report(call));
+    std::this_thread::sleep_for(250ms);
+    assert(wait(none));
+    call.playback = NowPlaying::Playback::Playing;
+    service.update(report(call));
+    std::this_thread::sleep_for(250ms);
+    assert(wait(none));
+    service.calling(false);
+    assert(wait(timed, "one", "two", "three") && requests == 1);
+    // The phone goes away, in a call or not, and comes back with the same song.
+    const int known = near;
+    for (const bool active : {true, false}) {
+        service.calling(active);
+        service.clear();
+        service.calling(false);
+        assert(wait(none));
+        std::this_thread::sleep_for(250ms);
+        assert(wait(none));
+        service.update(report(song("two", "Near")));
+        assert(wait(timed, "one", "two", "three") && near == known); // not asked again
+    }
+    service.update(report(song("during", "Known")));
+    assert(full());
 
-    service.update(song("odd words", "Unknown"));
+    service.update(report(song("odd words", "Unknown")));
     assert(wait(missing, "", "odd words"));
     for (int i = 0; i < 100 && requests < 4; ++i) std::this_thread::sleep_for(10ms);
     assert(requests == 4); // the exact question and both searches
-    service.update(song("during", "Known"));
+    service.update(report(song("during", "Known")));
     assert(full());
-    service.update(song("odd words", "Unknown"));
+    service.update(report(song("odd words", "Unknown")));
     assert(wait(missing, "", "odd words"));
     std::this_thread::sleep_for(150ms);
     assert(requests == 4); // both answers were kept
-    service.update(song("two", "Near")); // the near source knows it: no second question
+    service.update(report(song("two", "Near"))); // the near source knows it: no second question
     assert(wait(timed, "one", "two", "three") && requests == 4);
-    service.update(song("deux", "Distinct")); // only the second source knows it
+    service.update(report(song("deux", "Distinct"))); // only the second source knows it
     assert(wait(timed, "un", "deux", "trois") && requests == 4);
-    service.update(song("humming", "Quiet"));
+    service.update(report(song("humming", "Quiet")));
     assert(wait(ALLPLAY_LYRICS_INSTRUMENTAL, "", "humming") && requests == 4);
     service.clear();
     assert(wait(none));
@@ -116,31 +146,31 @@ int main() {
     live.album = "Artist";
     live.trackId = 37;
     const int initial = near;
-    service.update(live);
+    service.update(report(live));
     live.title = "two";
-    service.update(live);
+    service.update(report(live));
     assert(wait(timed, "one", "two", "three"));
     live.title = "new line";
-    service.update(live);
+    service.update(report(live));
     std::this_thread::sleep_for(150ms);
     assert(near == initial && requests == 4); // same cached track, no queries for the individual lines
     service.clear();
     assert(wait(none));
 
     distant = true; // only the second source is out of reach, the first one does not know the song
-    service.update(song("odd words", "Seventh"));
+    service.update(report(song("odd words", "Seventh")));
     assert(wait(missing, "", "odd words"));
     distant = false;
     broken = true; // no network: the phone's own line
-    service.update(song("more words", "Third"));
+    service.update(report(song("more words", "Third")));
     assert(wait(ALLPLAY_LYRICS_OFFLINE, "", "more words"));
     broken = false;
     slow = true;
-    service.update(song("slow words", "Fourth")); // does not wait for the next attempt
+    service.update(report(song("slow words", "Fourth"))); // does not wait for the next attempt
     assert(wait(ALLPLAY_LYRICS_SEARCHING, "", "slow words"));
     std::this_thread::sleep_for(50ms);
     const int asked = near;
-    service.update(song("next words", "Fifth")); // drops the request for the previous song
+    service.update(report(song("next words", "Fifth"))); // drops the request for the previous song
     assert(wait(ALLPLAY_LYRICS_SEARCHING, "", "next words"));
     for (int i = 0; i < 100 && near == asked; ++i) std::this_thread::sleep_for(10ms);
     assert(near == asked + 1);

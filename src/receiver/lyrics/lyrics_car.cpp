@@ -2,8 +2,6 @@
 
 #include "lyrics_service.h"
 
-#include "layout_protocol.h"
-
 #include <X11/Xlib.h>
 #include <curl/curl.h>
 

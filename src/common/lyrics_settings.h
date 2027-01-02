@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lyrics_protocol.h"
 #include <stdbool.h>
 
 typedef struct {

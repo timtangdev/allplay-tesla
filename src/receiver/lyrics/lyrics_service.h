@@ -1,6 +1,6 @@
 #pragma once
 
-#include "lyrics.h"
+#include "lyrics_sources.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -17,9 +17,8 @@ namespace allplay::lyrics {
 // ever holds up the phone, the picture or the sound.
 class LyricsService {
 public:
-    enum class Result { Ok, Failed, Stopped };
-    // Fetches an address into the string. Gives up as soon as `stop` is set.
-    using Fetch = std::function<Result(const std::string& url, std::string& body, const std::atomic<bool>& stop)>;
+    using Result = lyrics::Result;
+    using Fetch = lyrics::Fetch;
     // State NONE: show nothing.
     using Show = std::function<void(const Shown&)>;
 
@@ -32,7 +31,7 @@ public:
     // Off also means that no song leaves the car.
     void configure(bool enabled, int delayMs);
     void calling(bool active);
-    void update(const NowPlaying& now);
+    void update(const Report& now);
     void clear();
 
     static Result fetchHttps(const std::string& url, std::string& body, const std::atomic<bool>& stop);
@@ -40,13 +39,6 @@ public:
 private:
     void showLoop();
     void lookupLoop();
-    struct Answer {
-        std::vector<Line> lines;
-        int why = ALLPLAY_LYRICS_MISSING; // without lines
-        const char* source = "none";
-        int candidates = 0;
-    };
-    Result lookup(const Song& song, Answer& answer);
 
     const Fetch fetch_;
     const Show show_;

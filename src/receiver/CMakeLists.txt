@@ -82,7 +82,8 @@ target_compile_options(allplay_media_panel PRIVATE -Wall -Wextra)
 target_link_libraries(allplay_media_panel PUBLIC allplay_core PRIVATE OpenSSL::Crypto Threads::Threads)
 
 # Without the network and X11, so that the tests run anywhere.
-add_library(allplay_lyrics STATIC lyrics/lyrics.cpp lyrics/lyrics_service.cpp)
+add_library(allplay_lyrics STATIC lyrics/lyrics.cpp lyrics/lyrics_text.cpp lyrics/lyrics_sources.cpp
+    lyrics/lyrics_service.cpp)
 target_include_directories(allplay_lyrics PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(allplay_lyrics PRIVATE -Wall -Wextra)
 target_link_libraries(allplay_lyrics PUBLIC allplay_core Threads::Threads)

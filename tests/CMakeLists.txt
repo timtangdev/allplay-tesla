@@ -295,6 +295,9 @@ target_link_libraries(test-receiver-touch PRIVATE app_icon allplay_audio vehicle
 add_test(NAME media-service COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/test_media_service.py"
     "$<TARGET_FILE:test-receiver-touch>")
 set_tests_properties(media-service PROPERTIES TIMEOUT 20)
+add_test(NAME lyrics-reconnect COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/test_lyrics_reconnect.py"
+    "$<TARGET_FILE_DIR:test-receiver-touch>")
+set_tests_properties(lyrics-reconnect PROPERTIES TIMEOUT 40)
 
 # Legacy test target, kept outside the production output directory.
 add_custom_target(airplay-rx-test
