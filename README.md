@@ -4,9 +4,11 @@
 
 <h1 align="center">allplay-tesla</h1>
 
-<p align="center">在特斯拉中控屏上使用无线 CarPlay</p>
+<p align="center">特斯拉中控屏上的无线 CarPlay，增强歌词显示</p>
 
 <p align="center">
+  <a href="#歌词增强">歌词增强</a> ·
+  <a href="#实测车型">实测车型</a> ·
   <a href="#功能">功能</a> ·
   <a href="#使用前准备">准备</a> ·
   <a href="#安装">安装</a> ·
@@ -17,19 +19,57 @@
 
 ---
 
+<p align="center">
+  <img src="assets/screenshots/lyrics.gif" width="800" alt="歌词演示：导航时放在左侧和底部，播放页放在封面和展开，收窄后的导航和播放页">
+</p>
+
 allplay-tesla 直接运行在车机上，不需要额外的盒子或转接设备。安装后，车机应用栏会出现 AllPlay 图标，iPhone 靠近时自动连接。
 
+> [!NOTE]
+>
+> **这是个人使用的版本，独立维护，重点是歌词。** 它从 [XiaoMiku01/allplay-tesla](https://github.com/XiaoMiku01/allplay-tesla) 分出。其他功能等原项目和主要分支做稳定后，再挑需要的合入。代码公开供参考，不提供安装包，不承诺适配和答疑，使用风险自负。需要通用版本请用原项目。
+
+## 歌词增强
+
+导航时不用切回音乐 App，扫一眼就能看到唱到哪句。
+
+- **导航和播放页都能看**：地图上放在左侧或底部，播放页铺在封面上或展开。按侧栏的“歌词”按钮切换。
+- **跟着唱**：同时显示前后多行，当前句放大，换句时平滑上移。
+- **汽水音乐也能用**：它把每一句歌词当歌名发给车机，程序会还原真正的歌名，再去找完整歌词。
+- **自动找歌词**：依次查网易云音乐、汽水音乐和 [LRCLIB](https://lrclib.net)，只发送歌名和歌手，查 LRCLIB 时另加时长。
+- **外观可调**：行数、字号、背景深浅和时间快慢，设置页里有预览。
+
 <p align="center">
-  <img src="assets/demo.gif" width="800" alt="AllPlay 实车演示：分屏切换到全屏导航、切歌、显示转向影像，倒车结束后恢复分屏">
+  <img src="assets/screenshots/lyrics-places.webp" width="900" alt="全屏时的四个位置：导航左侧、导航底部、播放页封面、播放页展开">
 </p>
+
+**详细介绍见[歌词增强](docs/lyrics.md)**：全部位置、设置、歌词来源、隐私和已知限制。
+
+<sub>配图由实车截图处理而成：地图、封面、歌名和歌词都换成了示例，歌词和侧栏按钮用程序的绘制代码重画。</sub>
+
+## 实测车型
+
+**只在下面这一台车上测试过，其他车型、硬件和固件都没有验证。**
+
+| 项目 | 实测情况 |
+| ---- | -------- |
+| 车型 | Model Y 2022 改款，中国版 |
+| 车机 | AMD Ryzen |
+| 固件 | CN 版 2026.26.300.12 |
+| 前排蓝牙 | QCA，直接接在车机上 |
+| MFi | 使用车机自带的芯片 |
+
+同是 2022 款，硬件也可能不同。核对方法和这台车的详细记录见 [Model Y 实操记录](docs/model-y-direct-qca.md)。
 
 > [!IMPORTANT]
 >
-> - **车型适配**：目前已适配绝大多数 AMD 车型，**ATOM 车型暂未适配**。
-> - **适用固件**：默认配置适用于 **AMD 车型、CN 版 2026.26.200.11**。CN 版 2026.26.300.12 使用 `-DALLPLAY_QTCAR_PROFILE=2026.26.300.12`，配置见 [cmake/2026.26.300.12](cmake/2026.26.300.12/)。其他版本见[适配其他固件](#适配其他固件)。
+> - **车型适配**：原项目适配多数 AMD 车型，**ATOM 车型未适配**。这个版本只测过上面那一台。
+> - **适用固件**：实测的 **CN 版 2026.26.300.12** 编译时要加 `-DALLPLAY_QTCAR_PROFILE=2026.26.300.12`，配置见 [cmake/2026.26.300.12](cmake/2026.26.300.12/)。不加时用的是原项目的 2026.26.200.11 配置，这个版本没有测过。其他版本见[适配其他固件](#适配其他固件)。
 > - **root 权限**：运行本项目需要车机的 root 权限。**本项目不提供任何获取 root 的方法**。
 
 ## 功能
+
+除了[歌词增强](docs/lyrics.md)，还有这些：
 
 - **无线连接**：配对一次后，iPhone 靠近车辆时自动重连。
 - **全屏或分屏**：可以占满中控屏，也可以收窄到右侧，与原车画面并排显示，支持双指手势。
@@ -38,21 +78,34 @@ allplay-tesla 直接运行在车机上，不需要额外的盒子或转接设备
 - **车内麦克风**：用于 Siri 和通话。
 - **电话走 CarPlay**：投屏期间自动断开原车的蓝牙电话，避免两边同时接听导致没有声音。原车的电话界面这时不会弹出。
 - **离车后自动恢复**：直连 QCA 蓝牙的车型，手机走远或主动断开后会被原车阻止，AllPlay 会自动请求原车放行，之后 CarPlay 自动重连。
-- **车速显示**：CarPlay 全屏时在画面左侧显示实时车速（km/h），文字颜色随背景深浅切换，可在设置中关闭。
-- **原车媒体卡片**：在特斯拉左侧媒体卡片上显示 CarPlay 正在播放的歌名、歌手、封面和进度，卡片上的播放、暂停和切歌按钮控制手机。在车上选别的音源时，手机自动暂停并让出卡片。可在设置中关闭。
+- **车速显示**：在 CarPlay 画面上显示实时车速（km/h），文字颜色随背景深浅切换。在“车机设置”中选择关闭、仅全屏或始终显示，以及放在侧栏、右上或右中。默认仅全屏、侧栏。
+- **原车媒体卡片**：在特斯拉左侧媒体卡片上显示 CarPlay 正在播放的歌名、歌手、封面和进度，卡片上的播放、暂停和切歌按钮控制手机。在车上选别的音源时，手机自动暂停并让出卡片。车机用蜂窝网络且没有高级娱乐服务时，原车会拦截流媒体音源，这时自动停用卡片，手机音乐照常播放。可在“音乐”设置页中关闭。
 - **主屏图标**：CarPlay 主屏幕上有 AllPlay 图标，点一下打开 AllPlay 设置。状态栏上的设置按钮和文字可以隐藏。
 - **原车音乐和 CarPlay 自动切换**：后播放的一方优先，另一方自动暂停，方向盘按键跟着正在播放的音源走。
 - **弱网更稳**：音乐丢包时请求手机重发，补不回来的用淡入淡出掩盖。断音后自动加大缓冲。音乐还在传输时，控制连接短暂没有响应不会立即断开。
 - **车辆信息**：向 iPhone 提供车辆定位、车速、电量和昼夜模式，供地图等应用使用。
 - **驻车视频**：支持 AirPlay 和 DLNA。在 P 挡且车辆静止时，可以通过兼容 App 的投屏菜单选择 AllPlay。
 
+<details>
+<summary>原项目的实车演示</summary>
+
+<p align="center">
+  <img src="assets/demo.gif" width="800" alt="AllPlay 实车演示：分屏切换到全屏导航、切歌、显示转向影像，倒车结束后恢复分屏">
+</p>
+
+图标和部分界面与现在不同。
+
+</details>
+
 ## AI 辅助开发与适配
 
-作者鼓励你用 AI 把 AllPlay 改成自己喜欢的样子，比如调整分屏布局、定制按键操作，或开发你想要的新功能。
+原作者鼓励你用 AI 把 AllPlay 改成自己喜欢的样子，比如调整分屏布局、定制按键操作，或开发你想要的新功能。
 
-本 fork 的实车经验：[Model Y 实操记录（直连 QCA 蓝牙，2026.26.300.12）](docs/model-y-direct-qca.md)。PlaidBox 用户可以用[工具箱卡片](tools/plaidbox-card/README.md)检查和恢复 AllPlay。
+实车经验：[Model Y 实操记录（直连 QCA 蓝牙，2026.26.300.12）](docs/model-y-direct-qca.md)。PlaidBox 用户可以用[工具箱卡片](tools/plaidbox-card/README.md)检查和恢复 AllPlay。
 
-本 fork 合并了 [Lengran1992/allplay-tesla](https://github.com/Lengran1992/allplay-tesla) 的车速显示、主屏图标和设置分页。原车媒体卡片移植自 [taylorosie13/allplay-tesla](https://github.com/taylorosie13/allplay-tesla)。音乐丢包重发和控制连接宽限参考了 [birdmichael/allplay-tesla](https://github.com/birdmichael/allplay-tesla) 的思路，代码为重新编写。音乐补包、自动加大缓冲，以及原车音乐和 CarPlay 的切换来自 [leeyxq/allplay-tesla](https://github.com/leeyxq/allplay-tesla)。
+### 来源说明
+
+本版本合并了 [Lengran1992/allplay-tesla](https://github.com/Lengran1992/allplay-tesla) 的车速显示、主屏图标和设置分页。原车媒体卡片移植自 [taylorosie13/allplay-tesla](https://github.com/taylorosie13/allplay-tesla)。音乐丢包重发和控制连接宽限参考了 [birdmichael/allplay-tesla](https://github.com/birdmichael/allplay-tesla) 的思路，代码为重新编写。汽水音乐歌词的查询方式参考 [Lyricify-Lyrics-Helper](https://github.com/WXRIW/Lyricify-Lyrics-Helper)（Apache-2.0），代码为重新编写。歌词繁简对照来自 [OpenCC](https://github.com/BYVoid/OpenCC)（[Apache-2.0](third_party/OpenCC/LICENSE)）。音乐补包、自动加大缓冲，以及原车音乐和 CarPlay 的切换来自 [leeyxq/allplay-tesla](https://github.com/leeyxq/allplay-tesla)。
 
 即使是同一款车，硬件配置也可能不同。遇到兼容性问题时，可以参考 [AI 适配指南](AI_AGENT_GUIDE.md)，让 AI 结合运行日志定位问题、完成适配。
 
@@ -64,14 +117,14 @@ allplay-tesla 直接运行在车机上，不需要额外的盒子或转接设备
 
 | 需要         | 说明                                                  |
 | ------------ | ----------------------------------------------------- |
-| 车机         | AMD 车型，CN 构建版固件 2026.26.200.11                |
+| 车机         | AMD 车型，实测为 CN 版固件 2026.26.300.12             |
 | root 权限    | 需要自行具备，本项目不提供任何获取方法                |
 | iPhone       | 支持无线 CarPlay                                      |
 | 电脑         | macOS（安装 Docker）或 Linux x86-64，用来编译         |
 | Qt 头文件    | Qt 4.8.7 的 Linux 头文件，须与固件的 Qt 版本一致      |
 | MFi 身份文件 | 可选，车机有可用的 MFi 芯片时自动使用芯片 |
 
-Qt 头文件**必须与车机固件中的 Qt 版本一致**，2026.26.200.11 使用的是 Qt 4.8.7。本项目不提供 Qt 头文件，需要自行准备。
+Qt 头文件**必须与车机固件中的 Qt 版本一致**，2026.26.300.12 和 2026.26.200.11 使用的都是 Qt 4.8.7。本项目不提供 Qt 头文件，需要自行准备。
 
 如果 AllPlay 设置页提示缺少 MFi 身份，请自行准备合法授权的 `identity.pk8` 和 `certificate.p7b`，放入项目根目录的 `identity/` 后重新打包部署。
 
@@ -243,8 +296,14 @@ Qt 头文件也要换成与该固件一致的版本。如果不是 4.8.7，编�
 
 ## 致谢与许可
 
-本项目的原创代码已改用更宽松的 [MIT 协议](LICENSE)。只要保留版权和许可声明，你就可以自由使用、修改并以任何形式分发这些代码，包括直接销售或将其集成到商业产品中。
+本仓库从 2027-01-02 起以 [GPL-3.0](LICENSE) 发布。你可以自由使用和修改。分发修改后的版本或编译好的程序时，也要按 GPL-3.0 提供对应的源代码。
 
-本项目基于 [AllPlay](https://github.com/UnmetDecade/AllPlay)。包含上游代码的完整程序也可以商用，分发时须遵守 [GPL-3.0](third_party/AllPlay/LICENSE)，按要求提供对应的源代码。
+仓库里的代码来自几处，原有的声明都保留：
 
-AllPlay 的协议实现参照了 [DiPlay](https://github.com/shihabal3amri/DiPlay) 和 xcertplay。详见[第三方声明](third_party/AllPlay/THIRD_PARTY_NOTICES.zh-CN.md)。
+- [AllPlay](https://github.com/UnmetDecade/AllPlay)：GPL-3.0，见[第三方声明](third_party/AllPlay/THIRD_PARTY_NOTICES.zh-CN.md)。
+- [XiaoMiku01/allplay-tesla](https://github.com/XiaoMiku01/allplay-tesla) 的原创代码，以及从 taylorosie13、leeyxq、Lengran1992 的分支移植的部分：[MIT](third_party/allplay-tesla/LICENSE)，可以单独按 MIT 使用。
+- [OpenCC](https://github.com/BYVoid/OpenCC) 的繁简对照数据：[Apache-2.0](third_party/OpenCC/LICENSE)。
+
+2027-01-02 之前已按 MIT 发布的版本不受影响。
+
+AllPlay 的协议实现参照了 [DiPlay](https://github.com/shihabal3amri/DiPlay) 和 xcertplay。

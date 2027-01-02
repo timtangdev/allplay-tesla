@@ -27,6 +27,10 @@ public:
     MediaCard(std::string id_prefix, std::string cover_url_base, std::string placeholder_cover);
 
     void set_enabled(bool enable, uint64_t now);
+    // The car refuses streaming sources, ours among them: it would stop the source and show a
+    // notice after every title. Leave the card alone until that is over.
+    void set_refused(bool refused, uint64_t now);
+    bool has_song() const { return !song_.title.empty(); }
     State state() const {
         return !enabled_ ? State::Off : claimed_ ? State::Owns : yielded_ ? State::Yielded : State::Idle;
     }
@@ -54,6 +58,7 @@ private:
         }
     };
 
+    void apply(uint64_t now);
     void claim(uint64_t now);
     void release(bool tell_car);
     std::optional<core::MediaKey> yield();
@@ -76,7 +81,8 @@ private:
     uint64_t spare_cover_at_ = 0; // a second cover came for this song: it may be the next song's
 
     // The card
-    bool enabled_ = true;
+    bool wanted_ = true, refused_ = false;
+    bool enabled_ = true; // wanted and not refused
     bool claimed_ = false;
     bool yielded_ = false;
     bool select_ = false;

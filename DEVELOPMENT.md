@@ -217,11 +217,24 @@ AllPlayView 绑定窗口后，在 Qt 主线程上每 5 秒检查一次启动器�
 
 ### 车速显示和主屏图标
 
-[layout_controller.cpp](src/plugin/layout_controller.cpp) 每 100 毫秒读取 `VAPI_vehicleSpeed`（mph），换算成 km/h 后写入 X11 根窗口属性 `_ALLPLAY_SPEED_V1`，读数无效时删除该属性。[carplay_view.c](src/view/carplay_view.c) 收到属性变化后只重绘车速区域，因此地图静止、没有新视频帧时车速也会更新。车速只在全屏时显示，收窄时旁边能看到原车车速，不再重复显示。
+[layout_controller.cpp](src/plugin/layout_controller.cpp) 每 100 毫秒读取 `VAPI_vehicleSpeed`（mph），换算成 km/h 后写入 X11 根窗口属性 `_ALLPLAY_SPEED_V1`，读数无效时删除该属性。[carplay_view.c](src/view/carplay_view.c) 收到属性变化后只重绘车速区域，因此地图静止、没有新视频帧时车速也会更新。收窄时旁边能看到原车车速，所以默认只在全屏时显示。何时显示存在 `_ALLPLAY_SPEED_HUD_V1`（0 关闭、1 仅全屏、2 始终），位置存在 `_ALLPLAY_SPEED_PLACE_V1`（0 侧栏、1 右上、2 右中）。放在地图上时带圆角底色。
 
 点击 CarPlay 主屏图标时，iPhone 发来 `requestUI`，接收器递增 `_ALLPLAY_SETTINGS_REQUEST_V1`，界面随之打开设置页。
 
 `tests/test_view_extras.py` 在虚拟屏幕中检查这些功能并截图，CI 每次都会运行。`tests/test_carplay_view.py` 中关于设置页的坐标仍对应分页之前的布局，尚未更新。
+
+### 歌词增强
+
+用法和效果见 [docs/lyrics.md](docs/lyrics.md)。
+
+- [lyrics.cpp](src/receiver/lyrics/lyrics.cpp)：解析、匹配和对时，不含线程和网络。播放器可把当前句放入标题字段，歌手字段携带“歌名 · 歌手”或带空格的横线组合。连续换句时也尝试从歌手和专辑字段还原歌曲，网易云的字段排列仍需 iPhone 实测。曲目 ID、播放器、时长和进度用于判断切歌。“歌名 · 歌手”没变就是同一首，拖回开头或时长晚到都不算切歌；每句换一个 ID 而进度继续时也不算。日志 `report` 只记哪些字段变了、有没有值，不记内容。日志 format=plain/combined/shifted/retained 分别表示普通字段、合并字段、字段移位和保留已识别的曲目。用手机当前句校准时间，只匹配当前时间前后 15 秒内的句子。只采用歌名和歌手一致、时长相差不超过 3 秒的带时间轴歌词。比对前转成简体并去掉空格和标点。作词、作曲等署名行不显示。
+- [lyrics_service.cpp](src/receiver/lyrics/lyrics_service.cpp)：一个线程查询，一个线程对时，都不占用音视频线程。先查网易云音乐（搜索，再按编号取最匹配的几首），没有结果再查汽水音乐（搜索和歌词都是非公开接口，逐字时间只取每行开头），最后查 LRCLIB。换歌时中断上一首的查询。结果缓存 60 首，包括没查到的。都没结果且有一边失败时，在同一首歌内最多重试两次。日志 `lookup` 记录 `result`、`source` 和耗时。网易云有回应但没有这首歌时按“没找到”显示，即使 LRCLIB 连不上。
+- [lyrics_car.cpp](src/receiver/lyrics/lyrics_car.cpp)：用车机的 libcurl 查询，只发送歌名和歌手，LRCLIB 另加时长。网易云和汽水超时 8 秒，LRCLIB 15 秒。LRCLIB 先用 `/api/get` 精确查询（约 2 KB），查不到再搜索（可达数百 KB，实车有时要十几秒）。状态、“歌名 · 歌手”和七行歌词写入 `_ALLPLAY_LYRICS_V4`（UTF-8，换行分隔。有歌词时当前句在中间；没有歌词时当前句在最后，前面是手机在这首歌里发过的最多六句），状态编号见 [layout_protocol.h](src/common/layout_protocol.h)，删除表示没有歌曲。
+- [lyrics_hud.h](src/view/lyrics_hud.h)：绘制歌词，当前句太长时先缩小到 70%，仍放不下就分成两行。没有歌词时不写文字：查找中是三个点，没找到是划掉的音符，连不上是划掉的网络，纯音乐是音符，4 秒后消失；手机发来歌词句时，图标缩到右下角。背景低于 50% 时给文字加深色描边。唱到下一句时整体上滑一行（0.32 秒），每行的位置、大小和亮度一起过渡，背景不动；切歌、拖动和跳句时旧句先消失，新句再出现。与车速一样，画面静止时也能更新。触摸会穿过歌词传给手机。
+- [carplay_page.h](src/view/carplay_page.h)：CarPlay 不告诉车机当前是哪个界面，只能看画面，每 250 毫秒一次，连续两次一致才切换。侧栏最下面的图标是空心方框表示在 App 内，九宫格表示在主页。播放页靠进度条识别：固定位置有一条横贯的粗线，上下背景平滑。分隔线太细，地图上的直路两侧有别的道路和文字，都不算。播放页有自己的位置，存在 `_ALLPLAY_LYRICS_PLAYER_V1`，全屏和收窄共用：0 封面，1 展开（铺满封面四周的空位），3 不显示，以前的 2（底部）按 0 处理。行距按高度自动拉开，让歌词占满面板，长句折成两行时先收紧行距。展开时背景至少 80%。侧栏的“歌词”按钮切换的是当前界面那一组。车速放在右上或右中时会叠在展开的歌词上。其他界面用按钮选中的位置：左侧在转向卡片和停车场牌子之间，最高占画面的 43%（收窄 48%），底部固定三行，按实车高德截图避开路口提示和倒计时。侧栏图标可能随进入路径变化，收窄地图有时会被归为主页。收窄时主页和认不出的界面不显示。切换时日志输出 `[Lyrics] page=app|home|player|unknown`。
+- 开关存在 `_ALLPLAY_LYRICS_SETTINGS_V1`，界面用 `lyrics <开关> <延后的半秒数>` 通知接收器。全屏和收窄的位置也在这里，0 不显示，1 左侧，2 底部，以前的 3（顶部）按左侧处理，侧栏的“歌词”按钮在播放页以外依次切换。字号、行数和背景存在 `_ALLPLAY_LYRICS_STYLE_V3`，只有界面使用，没有时读取旧的 `_ALLPLAY_LYRICS_STYLE_V1`。行数的少、中、多：播放页全屏 7、9、11 行，收窄 5、7、9 行；地图左侧全屏 5、7、9 行，收窄 3、5、7 行。位置都在 [lyrics_layout.h](src/view/lyrics_layout.h)，设置页的预览与实际画面共用它和 `lyrics_draw`。
+
+暂停超过 5 秒、通话中、设置页打开和驻车视频时隐藏。日志以 `[Lyrics]` 开头，不含歌名和歌词。繁简对照表由 [make-chinese-table.py](scripts/make-chinese-table.py) 从 OpenCC 生成。
 
 ### 原车媒体卡片
 
@@ -229,6 +242,7 @@ AllPlayView 绑定窗口后，在 Qt 主线程上每 5 秒检查一次启动器�
 - [artwork.h](src/common/artwork.h)：封面经 iAP2 文件传输会话（session 12）到达，编号由 `0x5001` 的字段 26 给出，只接受 2 MB 以内的 JPEG。
 - [media_card.cpp](src/receiver/media_panel/media_card.cpp)：决定卡片显示什么，不含线程和网络。手机开始播放时以 `XimalayaWeb` 音源占用卡片，车机切到别的音源时让出，并让手机暂停。让出后要先看到手机停止播放，才会再次占用，避免暂停生效前又抢回来。
 - [media_panel.cpp](src/receiver/media_panel/media_panel.cpp)：连接车机 `ChromiumAdapter` 的 WebSocket（`127.0.0.1:9001`），并在 `127.0.0.1:18466` 提供封面。连不上时每 3 秒重试，不影响投屏。没有封面时显示 AllPlay 图标，由 `scripts/make-icons.sh` 生成。
+- 占用卡片相当于选中一个流媒体音源。车机用蜂窝网络且没有高级娱乐服务时，QtCar 每次换歌都会弹出提示，并发来 `SetPlaybackState stop`，与用户按暂停无法区分。因此有歌曲时每 2 秒用 `lv GUI_assistantBlockedReason` 查一次，收到 `stop` 时立即再读，200 毫秒后又读一次（实车上这个值比 `stop` 晚不到 1 毫秒更新，只读一次会误暂停手机）：值为 `OnCellWithNoPremiumConnectivity` 时停用卡片、忽略这次停止，连续 3 次不再是这个值才恢复。不使用原车的蓝牙音源：实车试过切到它，QtCar 在唤醒和休眠时会经 AVRCP 让手机播放和暂停，与 CarPlay 互相抢，音乐无声并反复暂停。卡片停用期间走“原车音乐和 CarPlay 的切换”的规则。
 - 设置页的开关保存在 `_ALLPLAY_MEDIA_CARD_V1`，界面用 `mediacard 1 0` 通知接收器，默认开启。
 
 日志以 `[MediaCard]` 开头，不含歌名。卡片代码来自 [taylorosie13/allplay-tesla](https://github.com/taylorosie13/allplay-tesla)（MIT），本 fork 修改了让出逻辑，并改为复用接收器主循环发送按键。
@@ -236,7 +250,7 @@ AllPlayView 绑定窗口后，在 Qt 主线程上每 5 秒检查一次启动器�
 ### 音乐丢包和控制连接
 
 - [audio_stream.cpp](core/projection/carplay/airplay/audio_stream.cpp)：音乐流（type 102）缺包时，向手机在 SETUP 中给出的控制端口请求重发，60 毫秒后再请求一次，最多等 140 毫秒。一次缺 32 包以上视为断流，不请求。通话和提示音不重发，缺包后最多等 45 毫秒。停止时日志输出 `Audio packets lost=… requests=… recovered=…`。
-- [music_buffer.h](src/receiver/music_buffer.h)：iPhone 每约 384 毫秒发来一批 18 个 AAC 包。从第一批收齐时起再等 160 毫秒才开始播放，这段时间就是后面每一批可以迟到的余量。30 秒内再次断音时加 40 毫秒，最多 240 毫秒，稳定 30 秒后逐步恢复。最多连续补 3 个丢包，两端各淡出、淡入 5 毫秒。日志 `music start` 记录开播前的等待，`music underrun` 记录断音时的队列长度和距上一个包的时间，`music queued_ms` 每 10 秒记录一次。补包和自动加大缓冲来自 leeyxq/allplay-tesla，对方按队列长度恢复，断音后最多等 75 毫秒。本车用 75 毫秒时每次播放断音 2 到 6 次，用 160 毫秒时只在开头断一次，所以改为从收齐时起算。
+- [music_buffer.h](src/receiver/music_buffer.h)：iPhone 每约 384 毫秒发来一批 18 个 AAC 包。从第一批收齐时起再等 160 毫秒才开始播放，这段时间就是后面每一批可以迟到的余量。每首歌的头几个包可能逐个到达，此时不能提前开播，否则 405 毫秒后会断一次。30 秒内再次断音时加 40 毫秒，最多 240 毫秒，稳定 30 秒后逐步恢复。最多连续补 3 个丢包，两端各淡出、淡入 5 毫秒。日志 `music start` 记录开播前的等待，`music underrun` 记录断音时的队列长度和距上一个包的时间，`music queued_ms` 每 10 秒记录一次。补包和自动加大缓冲来自 leeyxq/allplay-tesla，对方按队列长度恢复，断音后最多等 75 毫秒。本车用 75 毫秒时每次播放断音 2 到 6 次，用 160 毫秒时只在开头断一次，所以改为从收齐时起算。
 - [rtsp.cpp](core/projection/carplay/airplay/rtsp.cpp)：控制连接 5 秒无数据时断开。如果期间仍收到音频，从最后一个音频包起重新计时，总共不超过 10 秒。日志为 `Control connection quiet, but audio still arrives`。
 
 ### 原车音乐和 CarPlay 的切换
@@ -756,6 +770,7 @@ xvfb-run -a -s '-screen 0 1920x1200x24' python3 tests/test_carplay_view.py build
 | [cmake](cmake/) | QtCar 配置文件 `qtcar.layout`、`qtcar.appbox` 和 `qtcar.buildids` |
 | [tests](tests/)、[tools](tools/) | 测试和实验工具 |
 | [third_party/AllPlay](third_party/AllPlay/) | 上游版本、许可和第三方声明 |
+| [third_party/allplay-tesla](third_party/allplay-tesla/) | 原项目的 MIT 许可声明 |
 
 ## 驻车视频的协议与测试
 

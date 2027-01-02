@@ -13,7 +13,7 @@ add_subdirectory(receiver)
 add_executable(carplay-view view/carplay_view.c view/settings.c rootd/rootd_devices.c rootd/rootd_state.c)
 target_include_directories(carplay-view PRIVATE common rootd)
 target_compile_definitions(carplay-view PRIVATE DEVICES_VIEW_ONLY ALLPLAY_PRESENT_CLOCK
-    ALLPLAY_VERSION="${PROJECT_VERSION}")
+    ALLPLAY_VERSION="V${PROJECT_VERSION} build17")
 target_link_libraries(carplay-view PRIVATE adapter_address PkgConfig::XRENDER PkgConfig::XCB PkgConfig::CAIRO)
 
 set(programs allplay-rootd allplay-usb carplay-allplay carplay-view)

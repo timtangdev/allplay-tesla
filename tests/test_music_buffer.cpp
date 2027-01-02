@@ -12,8 +12,12 @@ int main() {
     // A batch that trickles in over 150 ms keeps the same distance to the next one.
     assert(!r.ready(t + 160ms, t, t + 150ms, 384) && !r.ready(t + 309ms, t, t + 150ms, 384));
     assert(r.ready(t + 310ms, t, t + 150ms, 384));
-    // Real-time delivery starts after the plain hold.
-    assert(!r.ready(t + 159ms, t, t + 149ms, 170) && r.ready(t + 160ms, t, t + 149ms, 192));
+    // Seen in the car: 170 ms of music after 161 ms, the rest of the batch right
+    // behind it. Wait for the batch and the hold, or the second one comes too late.
+    assert(!r.ready(t + 161ms, t, t + 155ms, 170) && !r.ready(t + 339ms, t, t + 180ms, 405));
+    assert(r.ready(t + 340ms, t, t + 180ms, 405));
+    // Real-time delivery starts after the hold and the longest trickle.
+    assert(!r.ready(t + 399ms, t, t + 384ms, 405) && r.ready(t + 400ms, t, t + 384ms, 405));
     // Never wait without end, and never with more than a batch and the hold in hand.
     assert(!r.ready(t + 399ms, t, t + 390ms, 520) && r.ready(t + 400ms, t, t + 390ms, 520));
     assert(r.ready(t + 5ms, t, t + 5ms, 544));

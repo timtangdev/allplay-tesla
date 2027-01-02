@@ -18,6 +18,7 @@
 #include "park_routes.h"
 #endif
 #include "audio_output.h"
+#include "lyrics/lyrics_service.h"
 #include "media_panel/media_panel.h"
 #include "microphone.h"
 #include "native_video.h"
@@ -436,6 +437,7 @@ struct Pump {
     NativeVideo& output;
     allplay::VehicleInputs &inputs;
     allplay::media_panel::MediaPanelBridge &card;
+    allplay::lyrics::LyricsService &lyrics;
 #ifdef ALLPLAY_PARK_VIDEO
     allplay::ParkDisplay &park;
 #endif
@@ -521,6 +523,8 @@ struct Pump {
             rawTiming = nativeTags && a == 1 && b == 0;
         } else if (action == "mediacard" && (a == 0 || a == 1)) {
             card.set_enabled(a == 1);
+        } else if (action == "lyrics" && (a == 0 || a == 1) && std::abs(b) <= ALLPLAY_LYRICS_MAX_DELAY) {
+            lyrics.configure(a == 1, b * 500);
         } else if (action == "vblank") {
             if (pacing && a >= 0 && b >= 0 && b < 1000000)
                 pacer.vblank(int64_t(a) * 1000000 + b, micros(Clock::now()));
@@ -603,6 +607,7 @@ struct Pump {
             }
             inputs.poll(rx, cardUse());
             pressCardKeys();
+            lyrics.calling(inputs.calling());
 #ifdef ALLPLAY_PARK_VIDEO
             const bool parkedVideo = park.update();
 #endif
@@ -621,6 +626,7 @@ struct Pump {
                 sampleStart = {};
                 measure = false;
                 ++layout;
+                lyrics.clear();
             }
             active = connected;
             Page page = !active ? (connecting ? Page::Connecting : Page::Waiting) :
@@ -773,7 +779,13 @@ int receive([[maybe_unused]] const char* state, bool service) {
     Video video(output);
     if (!output.device()) std::fputs("AllPlay video: using software decoder\n", stderr);
     allplay::VehicleInputs inputs;
-    allplay::media_panel::MediaPanelBridge card; // outlives the receiver and its callbacks
+    allplay::media_panel::MediaPanelBridge card(18466, 9001, allplay::media_panel::streaming_refused); // outlives the receiver and its callbacks
+#ifdef ALLPLAY_RECEIVER_TOUCH_TEST
+    allplay::lyrics::LyricsService lyrics(nullptr); // never started
+#else
+    allplay::lyrics::LyricsService lyrics(allplay::lyrics::LyricsService::fetchHttps,
+                                          allplay::lyrics::showOnRootWindow());
+#endif
     auto audio = makeAudioOutput("mediaserver", "app_out_announcement", true, &inputs.audio);
     if (video.ready < 0) { perror("eventfd"); return 1; }
     core::airplay::ReceiverConfig cfg;
@@ -842,7 +854,10 @@ int receive([[maybe_unused]] const char* state, bool service) {
     cfg.parkVideo = player;
 #endif
     inputs.configure(cfg);
-    cfg.projectionServices.nowPlaying = [&card](const allplay::NowPlaying& now) { card.update_now_playing(now); };
+    cfg.projectionServices.nowPlaying = [&card, &lyrics](const allplay::NowPlaying& now) {
+        card.update_now_playing(now);
+        lyrics.update(now);
+    };
     cfg.projectionServices.artwork = [&card](const std::vector<uint8_t>& jpeg) { card.update_artwork(jpeg); };
 #ifdef ALLPLAY_PARK_VIDEO
     // Vehicle and display controls operate on the active item of either source.
@@ -866,6 +881,7 @@ int receive([[maybe_unused]] const char* state, bool service) {
 #ifndef ALLPLAY_RECEIVER_TOUCH_TEST
     recoverMediaRoute();
     card.start();
+    lyrics.start();
 #endif
 #ifdef ALLPLAY_PARK_VIDEO
     std::fprintf(stderr, "[ParkVideo] discovery=iap2 bonjour=%d port=%u screen=%dx%d maxFPS=%d "
@@ -873,9 +889,9 @@ int receive([[maybe_unused]] const char* state, bool service) {
                  cfg.width, cfg.height, cfg.fps, cfg.widthMm, cfg.heightMm, cfg.splitWidth, cfg.splitHeight);
     allplay::ParkDisplay park(player, inputs, output);
     allplay::DlnaService dlna(rx, *player, *routes.dlna);
-    Pump pump{rx, video, output, inputs, card, park};
+    Pump pump{rx, video, output, inputs, card, lyrics, park};
 #else
-    Pump pump{rx, video, output, inputs, card};
+    Pump pump{rx, video, output, inputs, card, lyrics};
 #endif
     return pump.run(service);
 }

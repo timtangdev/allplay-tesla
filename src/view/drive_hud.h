@@ -3,9 +3,8 @@
 // The QtCar plugin publishes VAPI_vehicleSpeed (mph) converted to km/h as the
 // X11 root property _ALLPLAY_SPEED_V1 (CARDINAL/32). This header samples a
 // single pixel of the composed viewer frame to follow the CarPlay dark/light
-// theme and renders a 78x156 km/h badge into that frame at (19, 193).
-// Only the full-screen view gets it, next to the narrow one Tesla's own speed
-// stays visible.
+// theme and renders the km/h badge into that frame: plain digits on the side
+// bar, or a small card at the right edge of the map.
 #ifndef ALLPLAY_DRIVE_HUD_H
 #define ALLPLAY_DRIVE_HUD_H
 
@@ -20,14 +19,19 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include "carplay_controls.h"
 #include "layout_protocol.h"
 
-#define DRIVE_SPEED_W 78
-#define DRIVE_SPEED_H 156
-#define DRIVE_SPEED_X 19
-#define DRIVE_SPEED_Y 193
+typedef struct { int x, y, w, h; } DriveBox;
 
-// Background probe: right of the badge, clear of its text, inside the
+static DriveBox drive_speed_box(unsigned place, int width) {
+    const int x = width - 120;
+    if (place == ALLPLAY_SPEED_TOP) return (DriveBox){x, 193, 100, 116}; // below the statistics panel
+    if (place == ALLPLAY_SPEED_MIDDLE) return (DriveBox){x, 440, 100, 116};
+    return (DriveBox){19, 193, 78, 156};
+}
+
+// Background probe: right of the side bar, clear of the badge, inside the
 // composed viewer frame (not the redirected window, which QtCar keeps off
 // screen and which only holds stale backing pixels).
 #define DRIVE_THEME_SAMPLE_X 130
@@ -39,6 +43,7 @@ typedef struct {
     Atom speed_atom;
     int speed, speed_shown;
     bool light_theme, theme_shown;
+    unsigned place_shown;
     int64_t last_theme_us;
     Picture speed_picture;
     Picture underlay;  // clean frame below the badge, for redraws between frames
@@ -119,20 +124,33 @@ static void drive_hud_poll(DriveHud *h, Drawable surface, int width, int height)
     drive_hud_detect_theme(h, surface, width, height);
 }
 
-static Picture drive_hud_speed_picture(DriveHud *h) {
+static Picture drive_hud_speed_picture(DriveHud *h, unsigned place) {
     if (!h->d || h->speed < 0) return None;
     if (h->speed_picture && h->speed_shown == h->speed &&
-        h->theme_shown == h->light_theme)
+        h->theme_shown == h->light_theme && h->place_shown == place)
         return h->speed_picture;
     XRenderPictFormat *fmt = XRenderFindStandardFormat(h->d, PictStandardARGB32);
     if (!fmt) return None;
-    Pixmap pix = XCreatePixmap(h->d, h->root, DRIVE_SPEED_W, DRIVE_SPEED_H, fmt->depth);
+    const DriveBox box = drive_speed_box(place, 0);
+    Pixmap pix = XCreatePixmap(h->d, h->root, box.w, box.h, fmt->depth);
     cairo_surface_t *surf = cairo_xlib_surface_create_with_xrender_format(
-        h->d, pix, DefaultScreenOfDisplay(h->d), fmt, DRIVE_SPEED_W, DRIVE_SPEED_H);
+        h->d, pix, DefaultScreenOfDisplay(h->d), fmt, box.w, box.h);
     cairo_t *c = cairo_create(surf);
     cairo_set_operator(c, CAIRO_OPERATOR_CLEAR);
     cairo_paint(c);
     cairo_set_operator(c, CAIRO_OPERATOR_OVER);
+
+    // On the map the digits need their own background.
+    const bool card = place != ALLPLAY_SPEED_BAR;
+    const double middle = box.w / 2., raise = card ? 26 : 0;
+    if (card) {
+        carplay_rounded(c, middle, box.h / 2., box.w - 1, box.h - 1, 24);
+        if (h->light_theme)
+            cairo_set_source_rgba(c, 1, 1, 1, .86);
+        else
+            cairo_set_source_rgba(c, .08, .09, .11, .78);
+        cairo_fill(c);
+    }
 
     char text[16];
     snprintf(text, sizeof text, "%d", h->speed);
@@ -155,7 +173,7 @@ static Picture drive_hud_speed_picture(DriveHud *h) {
         cairo_set_source_rgba(c, .04, .05, .07, .92);
     else
         cairo_set_source_rgb(c, 1, 1, 1);
-    cairo_move_to(c, 39.0 - (ext.x_advance * .5 + ext.x_bearing), 93.0 + dy);
+    cairo_move_to(c, middle - (card ? ext.width * .5 + ext.x_bearing : ext.x_advance * .5 + ext.x_bearing), 93.0 - raise + dy);
     cairo_show_text(c, text);
 
     cairo_set_font_size(c, 18);
@@ -164,7 +182,7 @@ static Picture drive_hud_speed_picture(DriveHud *h) {
         cairo_set_source_rgba(c, .04, .05, .07, .62);
     else
         cairo_set_source_rgba(c, 1, 1, 1, .78);
-    cairo_move_to(c, 39.0 - (ext.x_advance * .5 + ext.x_bearing), 123.0);
+    cairo_move_to(c, middle - (card ? ext.width * .5 + ext.x_bearing : ext.x_advance * .5 + ext.x_bearing), 123.0 - raise);
     cairo_show_text(c, "km/h");
     cairo_new_path(c);
 
@@ -178,6 +196,7 @@ static Picture drive_hud_speed_picture(DriveHud *h) {
     XFreePixmap(h->d, pix);
     h->speed_shown = h->speed;
     h->theme_shown = h->light_theme;
+    h->place_shown = place;
     return h->speed_picture;
 }
 

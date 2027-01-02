@@ -3,7 +3,7 @@
 name: build-300.12
 on:
   push:
-    branches: ['build-**']
+    branches: [main, 'build-**']
   workflow_dispatch:
 permissions:
   contents: read

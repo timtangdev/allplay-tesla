@@ -2,6 +2,7 @@
 #include "settings.h"
 #define CARPLAY_CONTROLS_CAIRO
 #include "carplay_controls.h"
+#include "lyrics_layout.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -201,13 +202,13 @@ enum {
     PAGE_W = 1180, MARGIN = 64, BACK_X = 86, BACK_Y = 66,
     HEADER_H = BACK_Y + 48,
     TAB_Y = HEADER_H + 44, TAB_W = 246, TAB_H = 52, TAB_GAP = 16,
-    TAB_X = MARGIN + TAB_W/2,
+    TAB_X = MARGIN + TAB_W/2, TABS = 4,
     CONTENT_TOP = TAB_Y + TAB_H/2 + 12,
-    CONTENT_SHIFT = 76, VEHICLE_TOP = CONTENT_TOP + 58, GROUP_GAP = 56,
+    CONTENT_SHIFT = 76, VEHICLE_TOP = CONTENT_TOP + 58,
     SWITCH_X = PAGE_W - 150,
     FIRST_Y = 246, ROW_H = 114, DEVICES_Y = 468, LIST_Y = 518,
     DEVICE_ROW_H = 88, ADVANCED_HEADER_H = 64, ADVANCED_ROW_H = 80,
-    HOTSPOT_INFO_H = 64,
+    HOTSPOT_INFO_H = 64, SAMPLE_H = 325,
     DELAY_STEP = 90, DELAY_X = SWITCH_X - DELAY_STEP,
     BOTTOM_PAD = 14,
     PAGE_H = LIST_Y + SETTINGS_ROWS * DEVICE_ROW_H + ADVANCED_HEADER_H + ADVANCED_ROW_H + BOTTOM_PAD,
@@ -215,7 +216,8 @@ enum {
     NEXT_X = SEARCH_X - SEARCH_W/2 - 64, PREVIOUS_X = NEXT_X - 176,
     CONNECT_X = 800, FORGET_X = 1000, KEEP_X = 420, CONFIRM_X = 760, CONFIRM_Y = PAGE_H/2 + 100,
     GEAR_SIZE = 88, GEAR_MARGIN = 24, RAIL_W = 80, RAIL_STEP = 88,
-    STRIP_H = 80, STRIP_STEP = 172
+    STRIP_H = 80, STRIP_STEP = 172,
+    SEGMENT_W = 100, SEGMENTS = 3, SEGMENTS_X = SWITCH_X + 48 - SEGMENTS * SEGMENT_W
 };
 static const double tau = 6.283185307179586;
 
@@ -252,22 +254,37 @@ static int hotspot_info_height(const AllPlaySettings *s) {
 #define WINDOW_TOP VEHICLE_TOP
 #define WINDOW_ROWS 5
 
-typedef struct {
-    int top, height;
-    int speed_y, card_y, va_y, sim_y, geofence_y, stats_y;
-} VehicleLayout;
+// The music and vehicle tabs are lists of rows in groups with a title.
+enum { TAB_MUSIC = 2, TAB_VEHICLE };
+enum {
+    ROW_CARD, ROW_LYRICS, ROW_DELAY, ROW_SAMPLE, ROW_LINES, ROW_SIZE, ROW_SHADE,
+    ROW_SPEED, ROW_PLACE, ROW_VA, ROW_SIM, ROW_GEOFENCE, ROW_STATS, ROWS
+};
+typedef struct { const char *title; int tab, first, end; } RowGroup;
+static const RowGroup groups[] = {
+    {"媒体卡片", TAB_MUSIC, ROW_CARD, ROW_LYRICS}, {"歌词", TAB_MUSIC, ROW_LYRICS, ROW_SAMPLE},
+    {"歌词外观", TAB_MUSIC, ROW_SAMPLE, ROW_SPEED},
+    {"车速", TAB_VEHICLE, ROW_SPEED, ROW_VA}, {"车辆功能", TAB_VEHICLE, ROW_VA, ROWS},
+};
+enum { GROUPS = sizeof groups / sizeof *groups };
 
-static VehicleLayout vehicle_layout(const AllPlaySettings *s) {
-    VehicleLayout l = {.top = VEHICLE_TOP};
-    int y = l.top;
-    l.speed_y = y + ADVANCED_ROW_H/2;       y += ADVANCED_ROW_H;
-    l.card_y = y + ADVANCED_ROW_H/2;        y += ADVANCED_ROW_H;
-    l.va_y = y + ADVANCED_ROW_H/2;          y += ADVANCED_ROW_H;
-    l.sim_y = y + ADVANCED_ROW_H/2;         y += ADVANCED_ROW_H + hotspot_info_height(s);
-    l.geofence_y = y + ADVANCED_ROW_H/2;    y += ADVANCED_ROW_H;
-    l.stats_y = y + ADVANCED_ROW_H/2;       y += ADVANCED_ROW_H;
-    l.height = y - l.top;
-    return l;
+static int row_height(const AllPlaySettings *s, int row) {
+    if (row == ROW_SAMPLE) return SAMPLE_H;
+    return ADVANCED_ROW_H + (row == ROW_SIM ? hotspot_info_height(s) : 0);
+}
+
+static int group_height(const AllPlaySettings *s, const RowGroup *g) {
+    int h = 0;
+    for (int row = g->first; row < g->end; ++row) h += row_height(s, row);
+    return h;
+}
+
+// Top of a group, or the bottom of the tab for GROUPS.
+static int group_top(const AllPlaySettings *s, int group) {
+    int y = VEHICLE_TOP;
+    for (int i = 0; i < group; ++i)
+        if (groups[i].tab == s->tab) y += group_height(s, &groups[i]) + ADVANCED_HEADER_H;
+    return group == GROUPS ? y - ADVANCED_HEADER_H : y;
 }
 
 // The original settings page defines the initial scale and top inset.
@@ -279,7 +296,7 @@ static int scroll_limit(const AllPlaySettings *s, int w, int h) {
         ? LIST_Y + device_rows(s) * DEVICE_ROW_H + CONTENT_SHIFT + BOTTOM_PAD
         : s->tab == 1
         ? WINDOW_TOP + WINDOW_ROWS * ADVANCED_ROW_H + BOTTOM_PAD
-        : VEHICLE_TOP + vehicle_layout(s).height + BOTTOM_PAD;
+        : group_top(s, GROUPS) + BOTTOM_PAD;
     double overflow = (h - PAGE_H * scale) / 2 + bottom * scale - h;
     return overflow > 0 ? (int)(overflow + .5) : 0;
 }
@@ -423,6 +440,27 @@ static void device_request(AllPlaySettings *s, const PairedDevice *d, bool forge
 
 // Placement, painting and touch use the same local coordinates. The native
 // phone image stays intact even when the controls sit on the left dock.
+// The buttons next to the CarPlay picture, in order.
+enum { BAR_WIDTH, BAR_LYRICS, BAR_GEAR, BAR_MAX };
+static int bar_items(const AllPlaySettings *s, int position, int items[BAR_MAX]) {
+    int n = 0;
+    if (s->layout_flags & ALLPLAY_CONTROLS) items[n++] = BAR_WIDTH;
+    // The waiting / first-pair page always keeps the original toolbar.
+    if (position == SETTINGS_RAIL && !s->status_page && s->lyrics.enabled) items[n++] = BAR_LYRICS;
+    if (s->status_page || s->status_settings) items[n++] = BAR_GEAR;
+    return n;
+}
+
+// The dots on the button: 1 or 2, or 0 for hidden.
+static unsigned lyrics_place_for_bar(const AllPlaySettings *s) {
+    if (s->on_player) return s->lyrics.player == ALLPLAY_LYRICS_NOT_PLAYER ? 0 : s->lyrics.player + 1;
+    return s->layout_flags & ALLPLAY_WIDE ? s->lyrics.full : s->lyrics.narrow;
+}
+
+int settings_lyrics_result(const AllPlaySettings *s) {
+    return s->lyrics_state == ALLPLAY_LYRICS_SEARCHING ? 1 : s->lyrics_state > ALLPLAY_LYRICS_SEARCHING ? 2 : 0;
+}
+
 void settings_place(AllPlaySettings *s, bool native, int w, int h,
                     int video_x, int video_y, int video_h) {
     // Layout restoration and video timing are only available in native QtCar.
@@ -431,23 +469,27 @@ void settings_place(AllPlaySettings *s, bool native, int w, int h,
     settings_scroll(s, w, h, 0);
     if (!native) {
         s->bar = (SettingsBar){w - GEAR_MARGIN - GEAR_SIZE, h - GEAR_MARGIN - GEAR_SIZE,
-                               GEAR_SIZE, GEAR_SIZE, SETTINGS_CORNER};
+                               GEAR_SIZE, GEAR_SIZE, SETTINGS_CORNER, GEAR_SIZE};
         return;
     }
-    const int count = (s->layout_flags & ALLPLAY_CONTROLS) ? 2 : 1;
     int below = h - video_y - video_h;
-    if (below >= STRIP_H + 16) {
+    const bool strip = below >= STRIP_H + 16;
+    int items[BAR_MAX], count = bar_items(s, strip ? SETTINGS_BELOW : SETTINGS_RAIL, items);
+    if (!count) count = 1; // an empty toolbar still needs a size
+    if (strip) {
         // The 1180x1020 right window has 178 spare rows below a 16:9 image.
         s->bar = (SettingsBar){(w - count * STRIP_STEP) / 2, h - (below + STRIP_H) / 2,
-                               count * STRIP_STEP, STRIP_H, SETTINGS_BELOW};
+                               count * STRIP_STEP, STRIP_H, SETTINGS_BELOW, STRIP_STEP};
     } else {
         // At 1920x1080 the gap between the last recent app and Home is
         // y=694..1005 on the left dock. Prefer a side margin when available.
         int cx = video_x >= RAIL_W + 16 ? video_x / 2 : video_x + (58 * video_h + 540) / 1080;
-        int cy = video_y + (840 * video_h + 540) / 1080;
-        int x = cx - RAIL_W / 2, y = cy - count * RAIL_STEP / 2;
+        // Three buttons just fit in, and closer together in the narrow view.
+        const int step = count == BAR_MAX && video_h < 1030 ? RAIL_STEP - 8 : RAIL_STEP;
+        int cy = video_y + ((count == BAR_MAX ? 849 : 840) * video_h + 540) / 1080;
+        int x = cx - RAIL_W / 2, y = cy - count * step / 2;
         s->bar = (SettingsBar){x < 0 ? 0 : x, y < 0 ? 0 : y,
-                               RAIL_W, count * RAIL_STEP, SETTINGS_RAIL};
+                               RAIL_W, count * step, SETTINGS_RAIL, step};
     }
 }
 
@@ -464,23 +506,49 @@ static SettingsAction confirmed_action(const AllPlaySettings *s, bool sim) {
     return control->state ? SETTINGS_VA_BLOCK_OFF : SETTINGS_VA_BLOCK_ON;
 }
 
-static SettingsAction vehicle_action(const AllPlaySettings *s, double y) {
-    const VehicleLayout l = vehicle_layout(s);
-    if (y < l.top || y >= l.top + l.height) return SETTINGS_NONE;
-    y -= l.top;
-    if (y < ADVANCED_ROW_H) return SETTINGS_SPEED_HUD;
-    y -= ADVANCED_ROW_H;
-    if (y < ADVANCED_ROW_H) return SETTINGS_MEDIA_CARD;
-    y -= ADVANCED_ROW_H;
-    if (y < ADVANCED_ROW_H) return confirmed_action(s, false);
-    y -= ADVANCED_ROW_H;
-    int sim_h = ADVANCED_ROW_H + hotspot_info_height(s);
-    if (y < sim_h) return y < ADVANCED_ROW_H ? confirmed_action(s, true) : SETTINGS_DISABLED;
-    y -= sim_h;
-    if (y < ADVANCED_ROW_H) return SETTINGS_GEOFENCE;
-    y -= ADVANCED_ROW_H;
-    if (y < ADVANCED_ROW_H) return SETTINGS_STATS;
-    return SETTINGS_DISABLED;
+// Left and right of the value between the minus and plus buttons.
+static int delay_side(double x) {
+    x -= DELAY_X;
+    if (x >= -3*DELAY_STEP/2 && x < -DELAY_STEP/2) return -1;
+    return x >= DELAY_STEP/2 && x < 3*DELAY_STEP/2;
+}
+
+static SettingsAction row_action(const AllPlaySettings *s, double x, double y) {
+    int row = ROWS;
+    for (int i = 0; i < GROUPS && row == ROWS; ++i) {
+        const int top = group_top(s, i);
+        if (groups[i].tab != s->tab || y < top || y >= top + group_height(s, &groups[i])) continue;
+        y -= top;
+        for (row = groups[i].first; y >= row_height(s, row); ++row) y -= row_height(s, row);
+    }
+    if (row == ROWS) return SETTINGS_NONE;
+    const int segment = x < SEGMENTS_X ? -1 : (int)(x - SEGMENTS_X) / SEGMENT_W;
+    const bool chosen = segment >= 0 && segment < SEGMENTS;
+    const int side = delay_side(x);
+    switch (row) {
+    case ROW_SPEED: return chosen ? SETTINGS_SPEED_MODE + segment : SETTINGS_DISABLED;
+    case ROW_PLACE: return chosen ? SETTINGS_SPEED_PLACE + segment : SETTINGS_DISABLED;
+    case ROW_CARD: return SETTINGS_MEDIA_CARD;
+    case ROW_LYRICS: return SETTINGS_LYRICS;
+    case ROW_LINES: return chosen ? SETTINGS_LYRICS_LINES + segment : SETTINGS_DISABLED;
+    case ROW_SIZE:
+        if (side < 0 && s->lyrics.size > ALLPLAY_LYRICS_MIN_SIZE) return SETTINGS_LYRICS_SMALLER;
+        if (side > 0 && s->lyrics.size < ALLPLAY_LYRICS_MAX_SIZE) return SETTINGS_LYRICS_LARGER;
+        return SETTINGS_DISABLED;
+    case ROW_SHADE:
+        if (side < 0 && s->lyrics.shade > 0) return SETTINGS_LYRICS_LIGHTER;
+        if (side > 0 && s->lyrics.shade < ALLPLAY_LYRICS_MAX_SHADE) return SETTINGS_LYRICS_DARKER;
+        return SETTINGS_DISABLED;
+    case ROW_DELAY:
+        if (side < 0 && s->lyrics.delay > -ALLPLAY_LYRICS_MAX_DELAY) return SETTINGS_LYRICS_EARLIER;
+        if (side > 0 && s->lyrics.delay < ALLPLAY_LYRICS_MAX_DELAY) return SETTINGS_LYRICS_LATER;
+        return SETTINGS_DISABLED;
+    case ROW_VA: return confirmed_action(s, false);
+    case ROW_SIM: return y < ADVANCED_ROW_H ? confirmed_action(s, true) : SETTINGS_DISABLED;
+    case ROW_GEOFENCE: return SETTINGS_GEOFENCE;
+    case ROW_STATS: return SETTINGS_STATS;
+    default: return SETTINGS_DISABLED;
+    }
 }
 
 static SettingsAction window_action(const AllPlaySettings *s, double x, double y) {
@@ -495,11 +563,9 @@ static SettingsAction window_action(const AllPlaySettings *s, double x, double y
     y -= ADVANCED_ROW_H;
     if (y < ADVANCED_ROW_H) return SETTINGS_AUTO_RESTORE;
     y -= ADVANCED_ROW_H;
-    x -= DELAY_X;
-    if (x >= -3*DELAY_STEP/2 && x < -DELAY_STEP/2 &&
-        s->restore_seconds > ALLPLAY_RESTORE_MIN_SECONDS) return SETTINGS_DELAY_DECREASE;
-    if (x >= DELAY_STEP/2 && x < 3*DELAY_STEP/2 &&
-        s->restore_seconds < ALLPLAY_RESTORE_MAX_SECONDS) return SETTINGS_DELAY_INCREASE;
+    const int side = delay_side(x);
+    if (side < 0 && s->restore_seconds > ALLPLAY_RESTORE_MIN_SECONDS) return SETTINGS_DELAY_DECREASE;
+    if (side > 0 && s->restore_seconds < ALLPLAY_RESTORE_MAX_SECONDS) return SETTINGS_DELAY_INCREASE;
     return SETTINGS_DISABLED;
 }
 
@@ -513,14 +579,14 @@ SettingsAction settings_hit(const AllPlaySettings *s, int w, int h, long x, long
             const int r = GEAR_SIZE / 2;
             return (x-r)*(x-r) + (y-r)*(y-r) <= r*r ? SETTINGS_OPEN : SETTINGS_NONE;
         }
-        if (!(s->layout_flags & ALLPLAY_CONTROLS))
-            return s->status_page || s->status_settings ? SETTINGS_OPEN : SETTINGS_NONE;
-        // On the CarPlay status bar the settings entry can be hidden; the
-        // remaining fullscreen control occupies the midpoint of both icons.
-        if (!s->status_page && !s->status_settings) return width_action(s->layout_flags);
-        int offset = bar->position == SETTINGS_RAIL ? y - RAIL_STEP : x - STRIP_STEP;
-        if (offset >= -4 && offset < 4) return SETTINGS_DISABLED;
-        return offset < 0 ? width_action(s->layout_flags) : SETTINGS_OPEN;
+        int items[BAR_MAX];
+        const int count = bar_items(s, bar->position, items);
+        const int at = (int)(bar->position == SETTINGS_RAIL ? y : x), index = at / bar->step;
+        if (index >= count) return SETTINGS_NONE;
+        const int inside = at % bar->step;
+        if ((index && inside < 4) || (index + 1 < count && inside >= bar->step - 4)) return SETTINGS_DISABLED;
+        return items[index] == BAR_WIDTH ? width_action(s->layout_flags) :
+               items[index] == BAR_LYRICS ? SETTINGS_LYRICS_BUTTON : SETTINGS_OPEN;
     }
     double scale = page_scale(w, h);
     double px = (x - w / 2.) / scale + PAGE_W / 2.;
@@ -537,14 +603,14 @@ SettingsAction settings_hit(const AllPlaySettings *s, int w, int h, long x, long
             return searching(s) ? SETTINGS_CANCEL_SEARCH : SETTINGS_BACK;
     }
     if (py >= TAB_Y - TAB_H/2 && py < TAB_Y + TAB_H/2) {
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < TABS; ++i) {
             double x = MARGIN + i * (TAB_W + TAB_GAP);
             if (px >= x && px < x + TAB_W) return SETTINGS_TAB_CARPLAY + i;
         }
     }
     if (py < HEADER_H || px < MARGIN || px >= PAGE_W - MARGIN) return SETTINGS_NONE;
     py += s->scroll_y / scale;
-    if (s->tab == 2) return vehicle_action(s, py);
+    if (s->tab >= TAB_MUSIC) return row_action(s, px, py);
     if (s->tab == 1) return window_action(s, px, py);
     py -= CONTENT_SHIFT;
     if (py >= FIRST_Y - ROW_H/2 && py < FIRST_Y + ROW_H/2) return SETTINGS_BLUETOOTH;
@@ -626,6 +692,17 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
         } else if (!forget && can_connect(s, d)) device_request(s, d, false);
         return;
     }
+    if (action >= SETTINGS_SPEED_MODE && action < SETTINGS_SPEED_PLACE + ALLPLAY_SPEED_PLACES) {
+        if (s->tab != TAB_VEHICLE || !s->open || searching(s) || s->confirm_id[0]) return;
+        if (action < SETTINGS_SPEED_PLACE) s->speed_mode = action - SETTINGS_SPEED_MODE;
+        else s->speed_place = action - SETTINGS_SPEED_PLACE;
+        return;
+    }
+    if (action >= SETTINGS_LYRICS_LINES && action < SETTINGS_LYRICS_LINES + ALLPLAY_LYRICS_CHOICES) {
+        if (s->tab != TAB_MUSIC || !s->open || searching(s) || s->confirm_id[0]) return;
+        s->lyrics.lines = action - SETTINGS_LYRICS_LINES;
+        return;
+    }
     switch (action) {
     case SETTINGS_OPEN:
         s->open = true;
@@ -647,6 +724,7 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
         break;
     case SETTINGS_TAB_CARPLAY:
     case SETTINGS_TAB_WINDOW:
+    case SETTINGS_TAB_MUSIC:
     case SETTINGS_TAB_VEHICLE:
         if (!s->open || s->confirm_id[0]) break;
         if (searching(s)) end_search(s, true);
@@ -656,16 +734,44 @@ void settings_activate(AllPlaySettings *s, SettingsAction action) {
         s->scroll_y = 0;
         s->tab = action - SETTINGS_TAB_CARPLAY;
         break;
-    case SETTINGS_SPEED_HUD:
-        if (s->tab != 2 || !s->open || searching(s) || s->confirm_id[0]) break;
-        s->speed_hud = !s->speed_hud;
+    case SETTINGS_LYRICS:
+    case SETTINGS_LYRICS_EARLIER:
+    case SETTINGS_LYRICS_LATER:
+        if (s->tab != TAB_MUSIC || !s->open || searching(s) || s->confirm_id[0]) break;
+        if (action == SETTINGS_LYRICS) s->lyrics.enabled = !s->lyrics.enabled;
+        if (action == SETTINGS_LYRICS_EARLIER && s->lyrics.delay > -ALLPLAY_LYRICS_MAX_DELAY) --s->lyrics.delay;
+        if (action == SETTINGS_LYRICS_LATER && s->lyrics.delay < ALLPLAY_LYRICS_MAX_DELAY) ++s->lyrics.delay;
+        break;
+    case SETTINGS_LYRICS_SMALLER:
+    case SETTINGS_LYRICS_LARGER:
+    case SETTINGS_LYRICS_LIGHTER:
+    case SETTINGS_LYRICS_DARKER: {
+        AllPlayLyricsSettings *l = &s->lyrics;
+        if (s->tab != TAB_MUSIC || !s->open || searching(s) || s->confirm_id[0]) break;
+        if (action == SETTINGS_LYRICS_SMALLER && l->size >= ALLPLAY_LYRICS_MIN_SIZE + ALLPLAY_LYRICS_SIZE_STEP)
+            l->size -= ALLPLAY_LYRICS_SIZE_STEP;
+        if (action == SETTINGS_LYRICS_LARGER && l->size + ALLPLAY_LYRICS_SIZE_STEP <= ALLPLAY_LYRICS_MAX_SIZE)
+            l->size += ALLPLAY_LYRICS_SIZE_STEP;
+        if (action == SETTINGS_LYRICS_LIGHTER && l->shade > 0) --l->shade;
+        if (action == SETTINGS_LYRICS_DARKER && l->shade < ALLPLAY_LYRICS_MAX_SHADE) ++l->shade;
+        break;
+    }
+    case SETTINGS_LYRICS_BUTTON:
+        if (s->open || !s->lyrics.enabled) break;
+        if (s->on_player)
+            s->lyrics.player = s->lyrics.player == ALLPLAY_LYRICS_ON_COVER ? ALLPLAY_LYRICS_SPREAD :
+                               s->lyrics.player == ALLPLAY_LYRICS_SPREAD ? ALLPLAY_LYRICS_NOT_PLAYER : ALLPLAY_LYRICS_ON_COVER;
+        else { // the next place, and none after the last
+            unsigned *place = s->layout_flags & ALLPLAY_WIDE ? &s->lyrics.full : &s->lyrics.narrow;
+            *place = (*place + 1) % ALLPLAY_LYRICS_PLACES;
+        }
         break;
     case SETTINGS_MEDIA_CARD:
-        if (s->tab != 2 || !s->open || searching(s) || s->confirm_id[0]) break;
+        if (s->tab != TAB_MUSIC || !s->open || searching(s) || s->confirm_id[0]) break;
         s->media_card = !s->media_card;
         break;
     case SETTINGS_STATS:
-        if (s->tab != 2 || !s->native || !s->open || searching(s) || s->confirm_id[0]) break;
+        if (s->tab != TAB_VEHICLE || !s->native || !s->open || searching(s) || s->confirm_id[0]) break;
         s->show_stats = !s->show_stats;
         break;
     case SETTINGS_BLUETOOTH:
@@ -786,6 +892,20 @@ static void width_icon(cairo_t *c, int x, int y, bool wide) {
     cairo_stroke(c);
 }
 
+// Filled while the lyrics are on.
+static void lyrics_icon(cairo_t *c, int x, int y, bool on) {
+    carplay_rounded(c, x, y, 34, 30, 7);
+    if (on) cairo_fill(c);
+    else {
+        cairo_set_line_width(c, 2.5);
+        cairo_stroke(c);
+    }
+    cairo_save(c);
+    if (on) cairo_set_operator(c, CAIRO_OPERATOR_DEST_OUT);
+    carplay_label(c, "词", x, y, 21, true);
+    cairo_restore(c);
+}
+
 static void toolbar(cairo_t *c, const AllPlaySettings *s) {
     const SettingsBar bar = s->bar;
     const unsigned ink = s->status_page ? INK : 0xffffff;
@@ -797,42 +917,35 @@ static void toolbar(cairo_t *c, const AllPlaySettings *s) {
     }
 
     const bool rail = bar.position == SETTINGS_RAIL;
-    const bool controls = s->layout_flags & ALLPLAY_CONTROLS;
     const SettingsAction action = width_action(s->layout_flags);
-    // The waiting / first-pair page always keeps the original toolbar.
     const bool labels = s->status_page || s->status_text;
-    // Hide the settings entry on the CarPlay status bar when turned off.
-    // The remaining fullscreen control sits at the midpoint of both icons.
-    if (!s->status_page && !s->status_settings) {
-        if (!controls) return;
-        int cx = w/2, cy = h/2;
+    int items[BAR_MAX];
+    const int count = bar_items(s, bar.position, items);
+    for (int i = 0; i < count; ++i) {
+        const int center = bar.step / 2 + i * bar.step;
+        int cx = rail ? w/2 : center, cy = rail ? center : h/2;
         int ix = labels ? cx - (rail ? 0 : 35) : cx;
         int iy = labels ? cy - (rail ? 13 : 0) : cy;
-        color(c, action == SETTINGS_DISABLED ? 0x999999 : ink);
-        width_icon(c, ix, iy, action == SETTINGS_SHRINK);
-        if (labels) {
-            const char *text = action == SETTINGS_SHRINK ? "收窄" : "全屏";
-            carplay_label(c, text, cx + (rail ? 0 : 19), cy + (rail ? 19 : 0), rail ? 19 : 24, true);
-        }
-        return;
-    }
-    for (int i = 0; i <= (int)controls; ++i) {
-        bool resize = controls && i == 0;
-        int cx = rail ? w/2 : STRIP_STEP/2 + i*STRIP_STEP;
-        int cy = rail ? RAIL_STEP/2 + i*RAIL_STEP : h/2;
-        int ix = labels ? cx - (rail ? 0 : 35) : cx;
-        int iy = labels ? cy - (rail ? 13 : 0) : cy;
-        if (resize) {
-            color(c, action == SETTINGS_DISABLED ? 0x999999 : ink);
+        const char *text = "设置";
+        color(c, ink);
+        if (items[i] == BAR_WIDTH) {
+            if (action == SETTINGS_DISABLED) color(c, 0x999999);
             width_icon(c, ix, iy, action == SETTINGS_SHRINK);
-        } else {
-            color(c, ink);
-            gear_icon(c, ix, iy, .78);
-        }
-        if (labels) {
-            const char *text = resize ? (action == SETTINGS_SHRINK ? "收窄" : "全屏") : "设置";
+            text = action == SETTINGS_SHRINK ? "收窄" : "全屏";
+        } else if (items[i] == BAR_LYRICS) {
+            const unsigned place = lyrics_place_for_bar(s);
+            const int result = place ? settings_lyrics_result(s) : 0;
+            if (result == 2) color(c, 0xb4b6ba);
+            if (result == 1) color(c, 0x7ddaff);
+            lyrics_icon(c, ix, iy, place != ALLPLAY_LYRICS_HIDDEN);
+            // The number of dots denotes the position. Search has its own tint.
+            if (result != 2 && place < ALLPLAY_LYRICS_PLACES)
+                for (int k = 0; k < (int)place; ++k)
+                    disc(c, ix + 6 * (2 * k + 1 - (int)place), iy - 22, 3, ink);
+            text = "歌词";
+        } else gear_icon(c, ix, iy, .78);
+        if (labels)
             carplay_label(c, text, cx + (rail ? 0 : 19), cy + (rail ? 19 : 0), rail ? 19 : 24, true);
-        }
     }
 }
 
@@ -1056,6 +1169,22 @@ static void confirm_forget(cairo_t *c, const PairedDevice *d) {
     carplay_label(c, "车机会移除此设备，以后连接需要重新配对。", PAGE_W/2, PAGE_H/2 + 25, 23, false);
     button(c, KEEP_X, CONFIRM_Y, 306, 80, "保留配对", SUBTLE, INK, true);
     button(c, CONFIRM_X, CONFIRM_Y, 306, 80, "确认取消配对", 0xc83535, 0xffffff, true);
+}
+
+static void segments(cairo_t *c, int y, const char *const names[SEGMENTS], unsigned chosen) {
+    carplay_rounded(c, SEGMENTS_X + SEGMENTS * SEGMENT_W / 2, y, SEGMENTS * SEGMENT_W, 54, 27);
+    color(c, SUBTLE);
+    cairo_fill(c);
+    for (unsigned i = 0; i < SEGMENTS; ++i) {
+        const int x = SEGMENTS_X + SEGMENT_W / 2 + (int)i * SEGMENT_W;
+        if (i == chosen) {
+            carplay_rounded(c, x, y, SEGMENT_W - 6, 48, 24);
+            color(c, 0x21b667);
+            cairo_fill(c);
+        }
+        color(c, i == chosen ? SURFACE : SECONDARY);
+        carplay_label(c, names[i], x, y, 24, true);
+    }
 }
 
 static void begin_advanced_icon(cairo_t *c, int y) {
@@ -1298,9 +1427,210 @@ static void draw_speed_hud(cairo_t *c, const AllPlaySettings *s, int y) {
     cairo_stroke(c);
     disc(c, 0, 0, 2.5, ICON);
     cairo_restore(c);
+    static const char *const modes[] = {"关闭", "仅全屏", "始终"};
     label(c, "车速显示", 188, y - 13, 30, true, INK);
-    label(c, "CarPlay 全屏时显示实时车速", 188, y + 18, 21, false, SECONDARY);
-    draw_switch(c, y, s->speed_hud);
+    label(c, "在 CarPlay 画面上显示实时车速", 188, y + 18, 21, false, SECONDARY);
+    segments(c, y, modes, s->speed_mode);
+}
+
+static void draw_speed_place(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    carplay_rounded(c, 0, 0, 40, 30, 5);
+    cairo_stroke(c);
+    cairo_move_to(c, -10, -15);
+    cairo_line_to(c, -10, 15);
+    cairo_stroke(c);
+    disc(c, 10, -5, 4.5, ICON);
+    cairo_restore(c);
+    static const char *const places[] = {"侧栏", "右上", "右中"};
+    label(c, "车速位置", 188, y - 13, 30, true, INK);
+    label(c, "侧栏放在时间下方，另外两个放在地图右边", 188, y + 18, 21, false, SECONDARY);
+    segments(c, y, places, s->speed_place);
+}
+
+static void draw_lyrics(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    lyrics_icon(c, 0, 0, false);
+    cairo_restore(c);
+    label(c, "歌词显示", 188, y - 13, 30, true, INK);
+    label(c, "按侧栏的歌词按钮换位置，播放页和其他界面分开记", 188, y + 18, 21, false, SECONDARY);
+    draw_switch(c, y, s->lyrics.enabled);
+}
+
+// Lines of text, with the current one in the middle.
+static void lines_icon(cairo_t *c, int y, int lines) {
+    begin_advanced_icon(c, y);
+    for (int i = 0; i < lines; ++i) {
+        const int at = 9 * (2 * i - lines + 1) / 2;
+        const bool current = i == (lines - 1) / 2;
+        cairo_set_line_width(c, current ? 4 : 2.5);
+        cairo_move_to(c, current ? -18 : -11, at);
+        cairo_line_to(c, current ? 18 : 11, at);
+        cairo_stroke(c);
+    }
+    cairo_restore(c);
+}
+
+static void draw_lines(cairo_t *c, const AllPlaySettings *s, int y) {
+    static const char *const names[] = {"少", "中", "多"};
+    lines_icon(c, y, 3 + 2 * (int)s->lyrics.lines);
+    label(c, "歌词行数", 188, y, 30, true, INK);
+    segments(c, y, names, s->lyrics.lines);
+}
+
+static void stepper(cairo_t *c, int y, const char *value, bool less, bool more) {
+    delay_button(c, DELAY_X-DELAY_STEP, y, false, less);
+    delay_button(c, DELAY_X+DELAY_STEP, y, true, more);
+    color(c, INK);
+    carplay_label(c, value, DELAY_X, y, 26, true);
+}
+
+static void draw_lyrics_size(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    carplay_label(c, "字", -7, 2, 30, true);
+    carplay_label(c, "字", 15, 8, 17, true);
+    cairo_restore(c);
+    label(c, "歌词字号", 188, y, 30, true, INK);
+    char value[24];
+    snprintf(value, sizeof value, "%u%%", s->lyrics.size);
+    stepper(c, y, value, s->lyrics.size > ALLPLAY_LYRICS_MIN_SIZE, s->lyrics.size < ALLPLAY_LYRICS_MAX_SIZE);
+}
+
+static void draw_lyrics_shade(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    cairo_arc(c, 0, 0, 17, 0, tau);
+    cairo_stroke(c);
+    cairo_arc(c, 0, 0, 17, -tau/4, tau/4);
+    cairo_fill(c);
+    cairo_restore(c);
+    label(c, "背景深浅", 188, y, 30, true, INK);
+    char value[24];
+    snprintf(value, sizeof value, "%u%%", 10 * s->lyrics.shade);
+    stepper(c, y, value, s->lyrics.shade > 0, s->lyrics.shade < ALLPLAY_LYRICS_MAX_SHADE);
+}
+
+static void sample_rect(cairo_t *c, double x, double y, double w, double h, double radius, unsigned rgb) {
+    color(c, rgb);
+    carplay_rounded(c, x + w/2, y + h/2, w, h, radius);
+    cairo_fill(c);
+}
+
+// A stand-in for the phone's player, with everything where the real one has it.
+static void sample_player(cairo_t *c, bool full, int w, int h) {
+    cairo_pattern_t *back = cairo_pattern_create_linear(0, 0, w, h);
+    cairo_pattern_add_color_stop_rgb(back, 0, .30, .40, .48);
+    cairo_pattern_add_color_stop_rgb(back, 1, .16, .24, .29);
+    cairo_set_source(c, back);
+    cairo_paint(c);
+    cairo_pattern_destroy(back);
+    const PageBox b = full ? page_cover_full : page_cover_narrow;
+    const double x = b.x*w, y = b.y*h, side = b.w*w, tall = b.h*h;
+    sample_rect(c, x, y, side, tall, 14, 0xe8a25c);
+    cairo_save(c);
+    carplay_rounded(c, x + side/2, y + tall/2, side, tall, 14);
+    cairo_clip(c);
+    disc(c, x + side*.66, y + tall*.34, side*.2, 0xfff1d6);
+    disc(c, x + side*.2, y + tall*1.1, side*.5, 0xa4512f);
+    disc(c, x + side*.85, y + tall*1.15, side*.48, 0x7c3a2c);
+    cairo_restore(c);
+    const double middle = full ? .353*w : .545*w, title = full ? .265*h : .563*h;
+    color(c, 0xffffff);
+    carplay_label(c, "歌名", middle, title, full ? 40 : 36, true);
+    carplay_label(c, "歌手", middle, title + 46, full ? 30 : 26, false);
+    const double keys = full ? .49*h : .757*h, reach = full ? .195*w : .285*w;
+    for (int i = -1; i < 2; ++i) {
+        const double at = middle + i*reach;
+        if (!i) {
+            sample_rect(c, at - 19, keys - 26, 13, 52, 3, 0xffffff);
+            sample_rect(c, at + 6, keys - 26, 13, 52, 3, 0xffffff);
+            continue;
+        }
+        for (int k = 0; k < 2; ++k) {
+            const double edge = at + i*(k*30 - 30);
+            cairo_move_to(c, edge, keys - 20);
+            cairo_line_to(c, edge + i*30, keys);
+            cairo_line_to(c, edge, keys + 20);
+            cairo_close_path(c);
+        }
+        cairo_fill(c);
+    }
+    const double left = full ? .118*w : .206*w, length = full ? .466*w : .678*w, bar = full ? .665*h : .842*h;
+    sample_rect(c, left, bar - 6, length, 12, 6, 0x7d8b93);
+    sample_rect(c, left, bar - 6, length*.4, 12, 6, 0xffffff);
+}
+
+// A light map with a route and the card of the navigation.
+static void sample_map(cairo_t *c, bool full, int w, int h) {
+    static const double roads[][4] = {{0, .62, 1, .5}, {.1, 1, .42, 0}, {.58, 1, .5, 0}, {0, .25, 1, .15}, {.75, 1, .95, 0}};
+    color(c, 0xe6ebe4);
+    cairo_paint(c);
+    color(c, 0xffffff);
+    cairo_set_line_width(c, 26);
+    for (size_t i = 0; i < sizeof roads / sizeof *roads; ++i) {
+        cairo_move_to(c, roads[i][0]*w, roads[i][1]*h);
+        cairo_line_to(c, roads[i][2]*w, roads[i][3]*h);
+    }
+    cairo_stroke(c);
+    color(c, 0x2f7df6);
+    cairo_set_line_width(c, 20);
+    cairo_move_to(c, .58*w, h);
+    cairo_line_to(c, .541*w, .553*h);
+    cairo_line_to(c, w, .5*h);
+    cairo_stroke(c);
+    disc(c, .56*w, .77*h, 24, 0x2f7df6);
+    sample_rect(c, .065*w + (full ? 0 : .03*w), .03*h, full ? .3*w : .45*w, .16*h, 22, 0x1f4f9c);
+}
+
+// The choices below act on this preview. It has the shape of the current view
+// and shows the lyrics as they are drawn there: on the player and on the map.
+static void draw_lyrics_sample(cairo_t *c, const AllPlaySettings *s, int y) {
+    static const LyricsText text = {ALLPLAY_LYRICS_TIMED, "", {"前面第五句", "前面第四句", "前面第三句", "前面第二句",
+                                    "上一句歌词", "这一句正在唱", "下一句歌词", "后面第二句", "后面第三句", "后面第四句", "后面第五句"}};
+    const bool full = s->layout_flags & ALLPLAY_WIDE;
+    const int w = full ? 1920 : 1180, h = full ? 1040 : 1020;
+    const unsigned map = full ? s->lyrics.full : s->lyrics.narrow, player = s->lyrics.player;
+    const unsigned places[] = {player == ALLPLAY_LYRICS_NOT_PLAYER ? ALLPLAY_LYRICS_ON_COVER : player,
+                               map ? map : ALLPLAY_LYRICS_LEFT}; // hidden ones, too
+    const double scale = full ? 494. / w : 267. / h;
+    const int top = y - ADVANCED_ROW_H/2 + 14;
+    for (int i = 0; i < 2; ++i) {
+        const double left = PAGE_W/2 + (i ? 8 : -8 - w*scale);
+        LyricsStyle style;
+        const LyricsArea a = lyrics_layout(&s->lyrics, full, !i, places[i], w, h, h - 8, &style);
+        cairo_save(c);
+        cairo_translate(c, left, top);
+        cairo_scale(c, scale, scale);
+        carplay_rounded(c, w/2., h/2., w, h, 50);
+        cairo_clip(c);
+        (i ? sample_map : sample_player)(c, full, w, h);
+        sample_rect(c, 0, 0, 104, h, 0, 0x26323c); // the phone's side bar
+        cairo_translate(c, a.x, a.y);
+        lyrics_draw(c, &text, a.w, a.h, &style, LYRICS_PANEL | LYRICS_WORDS);
+        cairo_restore(c);
+        color(c, SECONDARY);
+        carplay_label(c, i ? full ? "全屏地图" : "收窄地图" : full ? "全屏播放页" : "收窄播放页",
+                      left + w*scale/2, top + 287, 21, false);
+    }
+}
+
+static void draw_lyrics_delay(cairo_t *c, const AllPlaySettings *s, int y) {
+    begin_advanced_icon(c, y);
+    cairo_arc(c, 0, 0, 18, 0, tau);
+    cairo_stroke(c);
+    cairo_move_to(c, 0, -10);
+    cairo_line_to(c, 0, 0);
+    cairo_line_to(c, 8, 5);
+    cairo_stroke(c);
+    cairo_restore(c);
+    label(c, "歌词时间", 188, y - 13, 30, true, INK);
+    label(c, "歌词快了按加号，慢了按减号", 188, y + 18, 21, false, SECONDARY);
+    const int delay = s->lyrics.delay;
+    delay_button(c, DELAY_X-DELAY_STEP, y, false, delay > -ALLPLAY_LYRICS_MAX_DELAY);
+    delay_button(c, DELAY_X+DELAY_STEP, y, true, delay < ALLPLAY_LYRICS_MAX_DELAY);
+    char seconds[24] = "0 秒";
+    if (delay) snprintf(seconds, sizeof seconds, "%+.1f 秒", delay / 2.);
+    color(c, INK);
+    carplay_label(c, seconds, DELAY_X, y, 26, true);
 }
 
 static void draw_media_card(cairo_t *c, const AllPlaySettings *s, int y) {
@@ -1317,13 +1647,13 @@ static void draw_media_card(cairo_t *c, const AllPlaySettings *s, int y) {
     cairo_stroke(c);
     cairo_restore(c);
     label(c, "原车媒体卡片", 188, y - 13, 30, true, INK);
-    label(c, "在特斯拉媒体卡片上显示 CarPlay 歌名和封面", 188, y + 18, 21, false, SECONDARY);
+    label(c, "显示 CarPlay 歌名和封面，没有 Wi-Fi 和套餐时暂停使用", 188, y + 18, 21, false, SECONDARY);
     draw_switch(c, y, s->media_card);
 }
 
 static void draw_tabs(cairo_t *c, const AllPlaySettings *s) {
-    static const char *tabs[] = {"CarPlay 设置", "窗口布局", "车机设置"};
-    for (int i = 0; i < 3; ++i) {
+    static const char *const tabs[TABS] = {"CarPlay 设置", "窗口布局", "音乐", "车机设置"};
+    for (int i = 0; i < TABS; ++i) {
         bool active = s->tab == i;
         int cx = MARGIN + TAB_W/2 + i * (TAB_W + TAB_GAP);
         color(c, active ? INK : SURFACE);
@@ -1334,24 +1664,28 @@ static void draw_tabs(cairo_t *c, const AllPlaySettings *s) {
     }
 }
 
-static void vehicle_settings(cairo_t *c, const AllPlaySettings *s) {
-    const VehicleLayout l = vehicle_layout(s);
-    label(c, "功能开关", MARGIN, l.top - ADVANCED_HEADER_H/2, 26, true, SECTION);
-    color(c, SURFACE);
-    carplay_rounded(c, PAGE_W/2, l.top + l.height/2, PAGE_W - 2*MARGIN, l.height, 28);
-    cairo_fill(c);
-    draw_speed_hud(c, s, l.speed_y);
-    divider(c, l.top + ADVANCED_ROW_H);
-    draw_media_card(c, s, l.card_y);
-    divider(c, l.top + 2*ADVANCED_ROW_H);
-    draw_va_block(c, s, l.va_y);
-    divider(c, l.top + 3*ADVANCED_ROW_H);
-    draw_sim_share(c, s, l.sim_y);
-    int y = l.top + 4*ADVANCED_ROW_H + hotspot_info_height(s);
-    divider(c, y);
-    draw_geofence(c, s, l.geofence_y);
-    divider(c, y + ADVANCED_ROW_H);
-    draw_stats(c, s, l.stats_y);
+static void grouped_settings(cairo_t *c, const AllPlaySettings *s) {
+    static void (*const rows[ROWS])(cairo_t *, const AllPlaySettings *, int) = {
+        [ROW_LYRICS] = draw_lyrics, [ROW_LINES] = draw_lines,
+        [ROW_DELAY] = draw_lyrics_delay, [ROW_SIZE] = draw_lyrics_size,
+        [ROW_SHADE] = draw_lyrics_shade, [ROW_SAMPLE] = draw_lyrics_sample, [ROW_CARD] = draw_media_card,
+        [ROW_SPEED] = draw_speed_hud, [ROW_PLACE] = draw_speed_place, [ROW_VA] = draw_va_block,
+        [ROW_SIM] = draw_sim_share, [ROW_GEOFENCE] = draw_geofence, [ROW_STATS] = draw_stats};
+    for (int i = 0; i < GROUPS; ++i) {
+        const RowGroup *g = &groups[i];
+        if (g->tab != s->tab) continue;
+        int y = group_top(s, i);
+        const int height = group_height(s, g);
+        label(c, g->title, MARGIN, y - ADVANCED_HEADER_H/2, 26, true, SECTION);
+        color(c, SURFACE);
+        carplay_rounded(c, PAGE_W/2, y + height/2, PAGE_W - 2*MARGIN, height, 28);
+        cairo_fill(c);
+        for (int row = g->first; row < g->end; ++row) {
+            if (row > g->first) divider(c, y);
+            rows[row](c, s, y + ADVANCED_ROW_H/2);
+            y += row_height(s, row);
+        }
+    }
 }
 
 static void window_settings(cairo_t *c, const AllPlaySettings *s) {
@@ -1492,7 +1826,7 @@ void settings_draw(cairo_t *c, const AllPlaySettings *s, int w, int h) {
     } else if (s->tab == 1) {
         window_settings(c, s);
     } else if (!searching(s)) {
-        vehicle_settings(c, s);
+        grouped_settings(c, s);
     }
     cairo_restore(c);
     int limit = scroll_limit(s, w, h);

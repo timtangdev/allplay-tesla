@@ -89,9 +89,20 @@ MediaCard::MediaCard(std::string id_prefix, std::string cover_url_base, std::str
       placeholder_(std::move(placeholder_cover)) {}
 
 void MediaCard::set_enabled(bool enable, uint64_t now) {
+    wanted_ = enable;
+    apply(now);
+}
+
+void MediaCard::set_refused(bool refused, uint64_t now) {
+    refused_ = refused;
+    apply(now);
+}
+
+void MediaCard::apply(uint64_t now) {
+    const bool enable = wanted_ && !refused_;
     if (enabled_ == enable) return;
     enabled_ = enable;
-    std::fprintf(stderr, "[MediaCard] enabled=%d\n", int(enable));
+    std::fprintf(stderr, "[MediaCard] enabled=%d wanted=%d refused=%d\n", int(enable), int(wanted_), int(refused_));
     yielded_ = false;
     if (!enable) {
         if (claimed_) release(true);

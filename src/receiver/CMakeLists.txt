@@ -81,7 +81,13 @@ target_include_directories(allplay_media_panel PUBLIC "${CMAKE_CURRENT_SOURCE_DI
 target_compile_options(allplay_media_panel PRIVATE -Wall -Wextra)
 target_link_libraries(allplay_media_panel PUBLIC allplay_core PRIVATE OpenSSL::Crypto Threads::Threads)
 
-target_sources(carplay-allplay PRIVATE receiver.cpp microphone.cpp ../common/mfi_channel.cpp)
+# Without the network and X11, so that the tests run anywhere.
+add_library(allplay_lyrics STATIC lyrics/lyrics.cpp lyrics/lyrics_service.cpp)
+target_include_directories(allplay_lyrics PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(allplay_lyrics PRIVATE -Wall -Wextra)
+target_link_libraries(allplay_lyrics PUBLIC allplay_core Threads::Threads)
+
+target_sources(carplay-allplay PRIVATE lyrics/lyrics_car.cpp receiver.cpp microphone.cpp ../common/mfi_channel.cpp)
 target_include_directories(carplay-allplay PRIVATE "${platform}")
 target_link_libraries(carplay-allplay PRIVATE app_icon adapter_address allplay_audio vehicle_inputs allplay_media_panel
-    native_video PkgConfig::CAIRO PkgConfig::PLAYBACK PkgConfig::VIDEO_X11)
+    allplay_lyrics native_video PkgConfig::CAIRO PkgConfig::PLAYBACK PkgConfig::VIDEO_X11)

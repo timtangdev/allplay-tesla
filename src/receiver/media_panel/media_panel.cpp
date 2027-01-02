@@ -12,11 +12,15 @@
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <utility>
+#include <utility>
 
 namespace allplay::media_panel {
 
 namespace {
 constexpr int kIdlePollMs = 1000;
+constexpr int kStopMs = 200;
+constexpr int kAllowedInARow = 3; // Wi-Fi at the edge of its range comes and goes
 
 bool send_all(int fd, const void* data, size_t len) {
     const uint8_t* p = static_cast<const uint8_t*>(data);
@@ -76,12 +80,43 @@ bool ws_send(int fd, uint8_t opcode, const uint8_t* data, size_t len) {
 }
 } // namespace
 
-MediaPanelBridge::MediaPanelBridge(uint16_t cover_http_port, uint16_t adapter_ws_port)
+int streaming_refused() {
+    FILE* f = ::popen("timeout 1 /usr/local/bin/lv GUI_assistantBlockedReason 2>/dev/null", "re");
+    if (!f) return -1;
+    char line[96] = "";
+    const bool read = std::fgets(line, sizeof(line), f) != nullptr;
+    if (::pclose(f) != 0 || !read) return -1;
+    return std::strstr(line, "OnCellWithNoPremiumConnectivity") ? 1 : 0;
+}
+
+MediaPanelBridge::MediaPanelBridge(uint16_t cover_http_port, uint16_t adapter_ws_port,
+                                   std::function<int()> refused, int refused_poll_ms)
     : http_port_(cover_http_port), ws_port_(adapter_ws_port),
       covers_(Bytes(kCoverPlaceholderJpg, kCoverPlaceholderJpg + sizeof(kCoverPlaceholderJpg))),
+      refused_(std::move(refused)), refused_poll_ms_(refused_poll_ms),
       card_("carplay-" + random_hex(), "http://127.0.0.1:" + std::to_string(cover_http_port) + "/cover/",
             covers_.placeholder()),
-      wake_fd_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {}
+      wake_fd_(::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)) {
+    // Nothing is shown before the first answer.
+    if (refused_) card_.set_refused(true, now_ms());
+}
+
+// Without the lock: the thread that talks to the phone must not wait for the answer.
+void MediaPanelBridge::check_refused(bool at_once) {
+    const uint64_t now = now_ms();
+    if (!refused_ || (!at_once && now < next_refused_)) return;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!card_.has_song()) return;
+    }
+    const int answer = refused_();
+    next_refused_ = now_ms() + uint64_t(refused_poll_ms_);
+    allowed_in_a_row_ = answer == 0 ? allowed_in_a_row_ + 1 : 0;
+    if (answer != 1 && refused_known_ && allowed_in_a_row_ < kAllowedInARow) return;
+    refused_known_ = true;
+    std::lock_guard<std::mutex> lk(mu_);
+    card_.set_refused(answer == 1, now_ms());
+}
 
 MediaPanelBridge::~MediaPanelBridge() {
     stop();
@@ -119,6 +154,10 @@ void MediaPanelBridge::wake() {
     const uint64_t one = 1;
     const ssize_t r = ::write(wake_fd_, &one, sizeof(one));
     (void)r;
+}
+
+void MediaPanelBridge::press(core::MediaKey key) {
+    if (keys_.size() < 8) keys_.push_back(key);
 }
 
 void MediaPanelBridge::pause_for(int ms) {
@@ -263,6 +302,7 @@ int MediaPanelBridge::ws_connect(Bytes& early_data) {
 void MediaPanelBridge::ws_run(int fd, Bytes rx) {
     if (!ws_receive(fd, rx)) return;
     while (!stop_.load()) {
+        check_refused();
         std::vector<std::string> out;
         uint64_t deadline = 0;
         {
@@ -275,6 +315,15 @@ void MediaPanelBridge::ws_run(int fd, Bytes rx) {
         }
         const uint64_t now = now_ms();
         int wait = kIdlePollMs;
+        if (stop_at_ && now >= stop_at_) {
+            // The car tells why it stopped only after it did, so ask once more.
+            stop_at_ = 0;
+            check_refused(true);
+            std::lock_guard<std::mutex> lk(mu_);
+            if (card_.state() == MediaCard::State::Off) std::fputs("[MediaCard] ignored the car's own stop\n", stderr);
+            else press(core::MediaKey::Pause);
+        }
+        if (stop_at_ && (deadline == 0 || stop_at_ < deadline)) deadline = stop_at_;
         if (deadline != 0) wait = deadline > now ? std::min<int>(kIdlePollMs, static_cast<int>(deadline - now)) : 0;
 
         struct pollfd p[2] = {{fd, POLLIN, 0}, {wake_fd_, POLLIN, 0}};
@@ -317,9 +366,23 @@ bool MediaPanelBridge::ws_receive(int fd, Bytes& rx) {
         if (op == 0x8) return false;
         if (op == 0x9 && !ws_send(fd, 0xa, payload.data(), payload.size())) return false;
         if (op != 0x1) continue;
+        std::optional<core::MediaKey> key;
+        bool ours = false;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            key = card_.on_car_message(std::string(payload.begin(), payload.end()), now_ms());
+            ours = card_.state() == MediaCard::State::Owns;
+        }
+        // The pause button and the car's own refusal arrive as the same "stop". CarPlay music
+        // does not use the car's connection, so a refusal must not pause the phone.
+        if (key == core::MediaKey::Pause && ours && refused_) {
+            check_refused(true);
+            stop_at_ = now_ms() + kStopMs;
+            continue;
+        }
         std::lock_guard<std::mutex> lk(mu_);
-        const auto key = card_.on_car_message(std::string(payload.begin(), payload.end()), now_ms());
-        if (key && keys_.size() < 8) keys_.push_back(*key);
+        if (key && std::exchange(stop_at_, 0)) press(core::MediaKey::Pause); // keep the order
+        if (key) press(*key);
     }
 }
 

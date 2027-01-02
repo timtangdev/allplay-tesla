@@ -2,6 +2,7 @@
 #include "media_panel/media_panel.h"
 
 #include <arpa/inet.h>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -98,10 +99,66 @@ template<class F> void wait(F test)
     for (int i = 0; i < 500 && !test(); ++i) usleep(10000);
     CHECK(test());
 }
+
+// Online over cellular without a plan the car stops its streaming sources by itself.
+void refused()
+{
+    uint16_t car = 0, covers = 0;
+    const int listener = bound(car);
+    CHECK(!listen(listener, 1));
+    close(bound(covers));
+    std::atomic<int> answer{1}, asked{0}, late{0};
+    MediaPanelBridge panel(covers, car, [&] {
+        if (late && ++asked == 2) answer = 1; // the reason comes after the stop
+        return answer.load();
+    }, 20);
+    allplay::NowPlaying n;
+    n.title = "one";
+    n.playback = allplay::NowPlaying::Playback::Playing;
+    panel.update_now_playing(n);
+    panel.start();
+    const int fd = accepted(listener);
+    usleep(300000);
+    CHECK(panel.state() == State::Off); // never takes the card
+    answer = 0;
+    wait([&] { return panel.state() == State::Owns; });
+
+    const std::string stop = "{\"method\":\"SetPlaybackState\",\"params\":{\"source\":\"XimalayaWeb\",\"state\":\"stop\"}}";
+    const std::string press = std::string("\x81") + char(stop.size()) + stop;
+    CHECK(stop.size() < 126 && send(fd, press.data(), press.size(), 0) == ssize_t(press.size()));
+    std::optional<core::MediaKey> key;
+    wait([&] { return key || (key = panel.take_key()); });
+    CHECK(key == core::MediaKey::Pause); // the user
+    answer = -1; // unknown changes nothing
+    usleep(200000);
+    CHECK(panel.state() == State::Owns);
+    answer = 1;
+    CHECK(send(fd, press.data(), press.size(), 0) == ssize_t(press.size()));
+    wait([&] { return panel.state() == State::Off; });
+    usleep(100000);
+    CHECK(!panel.take_key()); // the car itself: the phone plays on
+    answer = 0;
+    wait([&] { return panel.state() == State::Owns; });
+    late = 1;
+    CHECK(send(fd, press.data(), press.size(), 0) == ssize_t(press.size()));
+    wait([&] { return panel.state() == State::Off; });
+    usleep(400000);
+    CHECK(!panel.take_key());
+    late = 0;
+    panel.set_enabled(false);
+    answer = 0;
+    usleep(300000);
+    CHECK(panel.state() == State::Off); // switched off stays off
+    panel.set_enabled(true);
+    wait([&] { return panel.state() == State::Owns; });
+    close(fd);
+    close(listener);
+}
 } // namespace
 
 int main()
 {
+    refused();
     uint16_t car = 0, covers = 0;
     const int listener = bound(car);
     CHECK(!listen(listener, 1));

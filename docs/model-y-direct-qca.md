@@ -41,7 +41,7 @@ ls -l /dev/ttyBT /dev/ttyBtTcu   # 直连只有 ttyBT
 
 ## 安装和更新
 
-1. 推送到 `build-**` 分支，GitHub Actions 会用 `-DALLPLAY_QTCAR_PROFILE=2026.26.300.12` 编译并运行全部测试。本机不需要 Docker。
+1. 推送到 `main` 分支，GitHub Actions 会用 `-DALLPLAY_QTCAR_PROFILE=2026.26.300.12` 编译并运行全部测试。本机不需要 Docker。
 2. 下载 `package`，核对 `SHA256SUMS`，把整个目录放到车机的 `/tmp/allplay-tesla`。
 3. 挂 P 挡，拉起驻车制动，确认没有通话，再运行 `restart_media.sh`。CarPlay 会中断，屏幕会重启。
 

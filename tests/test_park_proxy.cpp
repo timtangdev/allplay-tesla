@@ -3,6 +3,7 @@
 #include "park_proxy.h"
 #include "port/udp.h"
 
+#include <cerrno>
 #include <arpa/inet.h>
 #include <openssl/ssl.h>
 #include <poll.h>
@@ -157,7 +158,12 @@ void serve(int fd, const std::string& target, Case mode) {
     if (mode == Case::OriginTLS) {
         // Curl must send an inner TLS ClientHello, never plaintext HTTP.
         unsigned char bytes[4096];
-        CHECK(SSL_read(s, bytes, sizeof(bytes)) >= 6 && bytes[0] == 22 && bytes[5] == 1);
+        int have = 0; // the first bytes can arrive in pieces
+        for (int n; have < 6 && (n = SSL_read(s, bytes + have, int(sizeof(bytes)) - have)) > 0;) have += n;
+        if (have < 6 || bytes[0] != 22 || bytes[5] != 1)
+            std::fprintf(stderr, "origin hello: have=%d first=%d sixth=%d errno=%d\n", have,
+                         have > 0 ? bytes[0] : -1, have > 5 ? bytes[5] : -1, errno);
+        CHECK(have >= 6 && bytes[0] == 22 && bytes[5] == 1);
         return;
     }
     const auto get = readHeader(s);

@@ -106,6 +106,11 @@ foreach(name IN ITEMS event-controls location now-playing route-guidance iap_tun
 endforeach()
 allplay_test(media-card test_media_card.cpp)
 target_link_libraries(test-media-card PRIVATE allplay_media_panel)
+allplay_test(carplay-page test_carplay_page.c)
+allplay_test(lyrics test_lyrics.cpp)
+target_link_libraries(test-lyrics PRIVATE allplay_lyrics)
+allplay_test(lyrics-service test_lyrics_service.cpp)
+target_link_libraries(test-lyrics-service PRIVATE allplay_lyrics)
 allplay_test(media-panel test_media_panel.cpp)
 target_link_libraries(test-media-panel PRIVATE allplay_media_panel)
 set_tests_properties(media-panel PROPERTIES TIMEOUT 30)
@@ -284,7 +289,7 @@ target_link_libraries(test-native-video PRIVATE native_video)
 add_executable(test-receiver-touch "${platform}/posix/net_loopback.cpp"
     "${receiver}/receiver.cpp" "${receiver}/microphone.cpp")
 target_compile_definitions(test-receiver-touch PRIVATE ALLPLAY_RECEIVER_TOUCH_TEST)
-target_link_libraries(test-receiver-touch PRIVATE app_icon allplay_audio vehicle_inputs allplay_media_panel native_video
+target_link_libraries(test-receiver-touch PRIVATE app_icon allplay_audio vehicle_inputs allplay_media_panel allplay_lyrics native_video
     PkgConfig::CAIRO PkgConfig::PLAYBACK)
 
 add_test(NAME media-service COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/test_media_service.py"

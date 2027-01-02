@@ -52,5 +52,6 @@ public:
     void parkView(bool visible);
     uint64_t parkDeadline() const { return permit; }
     bool ready() const { return link.ready(); }
+    bool calling() const { return phone.load() != PhoneState::None; }
 };
 } // namespace allplay

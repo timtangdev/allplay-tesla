@@ -24,10 +24,11 @@ struct Reserve {
                unsigned queuedMs) const {
         const auto hold = std::chrono::milliseconds(holdMs);
         if (now - last >= hold || queuedMs >= batchMs + holdMs) return true;
-        if (now - begin < hold) return false;
-        // A phone that sends in real time has no batch to wait for.
-        const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(now - begin).count();
-        return queuedMs <= waited + 60 || now - begin >= hold + std::chrono::milliseconds(trickle);
+        // The first packets of a song can arrive no faster than they play, the
+        // rest of the batch follows at once. Starting on those alone ran dry
+        // 405 ms later, just before the second batch. A phone that really
+        // sends in real time starts here, with enough in hand.
+        return now - begin >= hold + std::chrono::milliseconds(trickle);
     }
     void underrun(Clock::time_point now) {
         if (changed != Clock::time_point{} && now - changed < calm) holdMs = std::min(most, holdMs + 40);
