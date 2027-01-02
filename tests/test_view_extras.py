@@ -18,8 +18,8 @@ FULL = (1920, 1040)
 BADGE = (19, 193, 78, 156)
 CARD_TOP, CARD_MIDDLE = (1800, 193, 100, 116), (1800, 440, 100, 116)
 NARROW_CARD = (1060, 193, 100, 116)
-LYRICS, LYRICS_LOW = (124, 457, 660, 312), (1380, 855, 424, 151)
-NARROW_LYRICS, NARROW_LOW = (112, 544, 590, 200), (613, 861, 449, 138)
+LYRICS, LYRICS_LOW = (124, 442, 660, 327), (1380, 842, 424, 164)
+NARROW_LYRICS, NARROW_LOW = (112, 531, 590, 213), (613, 848, 449, 151)
 COVER, NARROW_COVER = (1241, 249, 651, 625), (436, 110, 413, 413)   # on the phone's player
 SPREAD, NARROW_SPREAD = (1233, 101, 670, 914), (129, 101, 1032, 428)   # with the space around it
 BAR, NARROW_BAR = (227, 690, 895, 14), (244, 852, 800, 14)
@@ -276,7 +276,7 @@ def lyrics():
             return "\n".join(["1", "歌名 · 歌手", *(f"第{i}句歌词" if i > 0 else "" for i in range(k - 5, k + 6))])
 
         def moments(text):
-            seen, end = [], v.time.monotonic() + .6
+            seen, end = [], v.time.monotonic() + .9
             publish_text(lines, text)
             while v.time.monotonic() < end:
                 now = strip()
@@ -284,18 +284,32 @@ def lyrics():
                     seen.append(now)
             return seen
         publish_text(lines, line(7))
-        v.time.sleep(.5)
+        v.time.sleep(.7)
         slide = moments(line(8))
         assert len(slide) > 4, len(slide)
         for now in slide:   # never empty in between
-            row = b"".join(now[y * LYRICS[2] * 4 + 800:y * LYRICS[2] * 4 + 1840] for y in range(110, 220))
+            row = b"".join(now[y * LYRICS[2] * 4 + 800:y * LYRICS[2] * 4 + 1840] for y in range(70, 180))
             assert max(row[::4]) > 200
         assert still()
         save(pixmap, "lyrics-slid", *FULL)
         publish_text(lines, line(12))
-        v.time.sleep(.5)
+        v.time.sleep(.7)
         assert len(moments(line(8))) > 2
         assert strip() == slide[-1]   # the same picture, however it came there
+        # A line that comes while the last one still moves follows it, and none is left out.
+        publish_text(lines, line(7))
+        v.time.sleep(.7)
+        publish_text(lines, line(8))
+        v.time.sleep(.1)
+        seen = moments(line(9))
+        v.time.sleep(.5)
+        assert len(seen) > 6, len(seen)
+        last = strip()
+        publish_text(lines, line(14))
+        v.time.sleep(.7)
+        publish_text(lines, line(9))
+        v.time.sleep(.7)
+        assert strip() == last
         publish_text(lines, normal)
         v.wait_for(lambda: strip() == first)
 
@@ -395,7 +409,7 @@ def lyrics():
     with allplay() as (p, win):
         pixmap = resized(win, *FULL)
         send(p, pixmap, FULL[0], 0x1A3887)
-        v.wait_for(lambda: colors(area(pixmap, 300, 440, 300, 12)) != {0x1A3887})
+        v.wait_for(lambda: colors(area(pixmap, 300, 427, 300, 12)) != {0x1A3887})
         v.wait_for(lambda: 0xFFFFFF in colors(strip()) and still())
         save(pixmap, "lyrics-nine", *FULL)
         pixmap = resized(win, WIDTH, HEIGHT)

@@ -24,6 +24,7 @@ typedef struct { int before, after; double size, small, shade, gap; LyricsFit fi
 enum { LYRICS_PANEL = 1, LYRICS_WORDS = 2 }; // parts to draw
 #define LYRICS_ROW 1.3 // height of a row for its font size
 #define LYRICS_TURN 6.283185307179586
+#define LYRICS_TRAIL .3 // share of the time by which the last line starts later
 enum { LYRICS_PAD = 12, LYRICS_COVER_R = 14, LYRICS_LAST = ALLPLAY_LYRICS_LINES - 1 };
 
 static LyricsStyle lyrics_style(const AllPlayLyricsSettings *s, bool full, LyricsFit fit) {
@@ -32,19 +33,24 @@ static LyricsStyle lyrics_style(const AllPlayLyricsSettings *s, bool full, Lyric
     const double size = sizes[fit][full][0] * (int)s->size / 100., small = sizes[fit][full][1] * (int)s->size / 100.;
     // Around the cover the panel has to hide the edges of it.
     const double shade = fit == LYRICS_SPREAD && s->shade < 8 ? .8 : s->shade / 10.;
-    return (LyricsStyle){around, around, size, small < 24 ? 24 : small, shade, 0, fit};
+    // The current line stands a little above the middle: more of what comes than of what was.
+    const int ahead = around > 1 && around < ALLPLAY_LYRICS_AROUND;
+    return (LyricsStyle){around - ahead, around + ahead, size, small < 24 ? 24 : small, shade, 0, fit};
 }
+
+// Free space above and below the current line, so that it stands out.
+static inline double lyrics_air(const LyricsStyle *s) { return s->before + s->after ? .16 * s->size : 0; }
 
 // Spread the lines over a panel of this height.
 static inline void lyrics_fill(LyricsStyle *s, int h) {
-    const double each = (h - 2 * LYRICS_PAD - LYRICS_ROW * s->size) / (s->before + s->after);
+    const double each = (h - 2 * LYRICS_PAD - LYRICS_ROW * s->size - 2 * lyrics_air(s)) / (s->before + s->after);
     if (LYRICS_ROW * s->small > each) s->small = each / LYRICS_ROW < 24 ? 24 : each / LYRICS_ROW;
     const double gap = .9 * (each - LYRICS_ROW * s->small), most = 1.3 * s->small;
     s->gap = gap < 0 ? 0 : gap > most ? most : gap;
 }
 
 static int lyrics_height(const LyricsStyle *s) {
-    return (int)ceil(2 * LYRICS_PAD + LYRICS_ROW * s->size + (LYRICS_ROW * s->small + s->gap) * (s->before + s->after));
+    return (int)ceil(2 * LYRICS_PAD + LYRICS_ROW * s->size + 2 * lyrics_air(s) + (LYRICS_ROW * s->small + s->gap) * (s->before + s->after));
 }
 
 // Bytes of the character at s, 0 at the end or for invalid UTF-8.
@@ -90,27 +96,24 @@ static double lyrics_width(cairo_t *c, const char *text, double size) {
 }
 
 // A dark edge keeps white letters readable on a light map without much of a panel.
-static void lyrics_show(cairo_t *c, const char *text, double size, double x, double y, double level, double shade, bool growing) {
+// The letters are drawn as paths, at rest as well: glyphs only stand on whole
+// pixels, so a moving line would tremble and jump when it arrives.
+static void lyrics_show(cairo_t *c, const char *text, double size, double x, double y, double level, double shade) {
     cairo_font_extents_t font;
     const double width = lyrics_width(c, text, size);
     cairo_font_extents(c, &font);
     cairo_move_to(c, x - width / 2, y + (font.ascent - font.descent) / 2);
+    cairo_text_path(c, text);
     if (shade < .5) {
         cairo_save(c);
-        cairo_text_path(c, text);
         cairo_set_line_join(c, CAIRO_LINE_JOIN_ROUND);
         cairo_set_line_width(c, size / 8);
         cairo_set_source_rgba(c, 0, 0, 0, (.5 - shade) * 1.4 * level);
-        cairo_stroke(c);
+        cairo_stroke_preserve(c);
         cairo_restore(c);
-        cairo_move_to(c, x - width / 2, y + (font.ascent - font.descent) / 2);
     }
     cairo_set_source_rgba(c, 1, 1, 1, level);
-    if (growing) { // glyphs would jump between whole pixels
-        cairo_text_path(c, text);
-        cairo_fill(c);
-    } else cairo_show_text(c, text);
-    cairo_new_path(c);
+    cairo_fill(c);
 }
 
 // How the search went, as a small sign: dots while it runs, a note for music
@@ -199,7 +202,11 @@ typedef struct {
 } LyricsRow;
 typedef struct { LyricsRow line[ALLPLAY_LYRICS_LINES]; double height, step; int now; } LyricsPlan;
 
-static void lyrics_side(cairo_t *c, LyricsRow *row, const char *text, double size, double room, double y, int away) {
+static inline double lyrics_share(double x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+
+// The lines to come are brighter than the ones that were sung. On a light map
+// with little of a panel those would be lost, so there they stay as they are.
+static void lyrics_side(cairo_t *c, LyricsRow *row, const char *text, double size, double room, double y, int away, double dim) {
     static const double levels[LYRICS_LAST] = {.78, .66, .56, .47, .4, .34, .3, .27, .25, .25};
     if (!text[0]) return;
     strcpy(row->text[0], text);
@@ -207,7 +214,8 @@ static void lyrics_side(cairo_t *c, LyricsRow *row, const char *text, double siz
     row->rows = 1;
     row->size = width > room ? size * room / width : size;
     row->y = y;
-    row->level = levels[away - 1];
+    row->level = levels[away - 1] * (1 - dim);
+    if (row->level < .25) row->level = .25;
 }
 
 // The current line stays in place while the lyrics run. If it is long it
@@ -242,11 +250,15 @@ static void lyrics_plan(cairo_t *c, const LyricsText *t, int w, int h, const Lyr
         used *= 2 * fit;
     } else strcpy(row->text[0], now);
     const double big = used;
-    // A line in two rows takes the gaps first.
+    // A line in two rows takes the free space first, then the gaps.
+    double air = (inner - used - small * others) / 2;
+    if (air > lyrics_air(s)) air = lyrics_air(s);
+    if (air < 0) air = 0;
     if (others && s->gap > 0 && used + small * others > inner) {
         small = (inner - used) / others;
         if (small < LYRICS_ROW * s->small) small = LYRICS_ROW * s->small;
     }
+    used += (timed ? 2 : 1) * air;
     int before = 0, after = 0;
     for (int i = 1; i <= at; ++i) {
         if (timed && i <= s->after && used + small <= inner + 1) { after = i; used += small; }
@@ -255,19 +267,20 @@ static void lyrics_plan(cairo_t *c, const LyricsText *t, int w, int h, const Lyr
     }
     plan->step = small;
     plan->height = timed || s->fit >= LYRICS_COVER ? h : used + 2 * LYRICS_PAD;
-    const double top = h - (plan->height + used) / 2 + before * small;
-    row->y = top + big / 2;
+    const double top = h - (plan->height + used) / 2 + before * small, end = top + 2 * air + big;
+    const double dim = timed ? .28 * lyrics_share(2 * s->shade - .4) : 0;
+    row->y = top + air + big / 2;
     lyrics_font(c, false);
     for (int i = 1; i <= before; ++i)
-        lyrics_side(c, row - i, t->line[at - i], s->small, room, top - small * (i - .5), i);
+        lyrics_side(c, row - i, t->line[at - i], s->small, room, top - small * (i - .5), i, dim);
     for (int i = 1; i <= after; ++i)
-        lyrics_side(c, row + i, t->line[at + i], s->small, room, top + big + small * (i - .5), i);
+        lyrics_side(c, row + i, t->line[at + i], s->small, room, end + small * (i - .5), i, 0);
 }
 
 static void lyrics_row(cairo_t *c, const LyricsRow *row, bool bold, double size, double x, double y, double level, double shade) {
     lyrics_font(c, bold);
     for (int i = 0; i < row->rows && level > 0; ++i)
-        lyrics_show(c, row->text[i], size, x, y + LYRICS_ROW * size * (i - (row->rows - 1) / 2.), level, shade, size != row->size);
+        lyrics_show(c, row->text[i], size, x, y + LYRICS_ROW * size * (i - (row->rows - 1) / 2.), level, shade);
 }
 
 static void lyrics_panel(cairo_t *c, int w, int h, double height, const LyricsStyle *s) {
@@ -319,16 +332,24 @@ static inline bool lyrics_next(const LyricsText *a, const LyricsText *b) {
            !strcmp(b->line[LYRICS_LAST - 2], a->line[LYRICS_LAST - 1]);
 }
 
-static inline double lyrics_share(double x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
+// Like a spring that does not swing back: starts quickly and arrives softly. Without pow(), the viewer does not link libm.
+static inline double lyrics_ease(double x) {
+    x = lyrics_share(x);
+    return x * x * (6 - 8 * x + 3 * x * x);
+}
 
-// A moment between two lines, p from 0 to 1. Every line goes to the place, the
-// size and the brightness it has next.
+// A moment between two lines, time from 0 to 1. Every line goes to the place, the
+// size and the brightness it has next. The upper ones go first and pull the
+// others along, and the new line lights up before it has arrived.
 static inline void lyrics_slide(cairo_t *c, const LyricsText *from, const LyricsText *to, int w, int h,
-                                const LyricsStyle *s, double p) {
+                                const LyricsStyle *s, double time) {
     static LyricsPlan a, b;
     lyrics_plan(c, from, w, h, s, &a);
     lyrics_plan(c, to, w, h, s, &b);
-    const double height = a.height + (b.height - a.height) * p;
+    const double height = a.height + (b.height - a.height) * lyrics_ease(time);
+    int rows = 0, nth = 0;
+    for (int i = 0; i <= ALLPLAY_LYRICS_LINES; ++i)
+        rows += (i < ALLPLAY_LYRICS_LINES && a.line[i].rows) || (i && b.line[i - 1].rows);
     lyrics_panel(c, w, h, height, s);
     cairo_set_source_rgba(c, .03, .04, .06, s->shade);
     cairo_fill(c);
@@ -336,8 +357,9 @@ static inline void lyrics_slide(cairo_t *c, const LyricsText *from, const Lyrics
         const LyricsRow *old = i < ALLPLAY_LYRICS_LINES && a.line[i].rows ? &a.line[i] : NULL;
         const LyricsRow *new = i && b.line[i - 1].rows ? &b.line[i - 1] : NULL;
         if (!old && !new) continue;
+        const double own = (time - LYRICS_TRAIL * nth++ / rows) / (1 - LYRICS_TRAIL), p = lyrics_ease(own), lit = lyrics_ease(1.5 * own);
         const double y0 = old ? old->y : new->y + b.step, y1 = new ? new->y : old->y - a.step, y = y0 + (y1 - y0) * p;
-        const double l0 = old ? old->level : 0, l1 = new ? new->level : 0, level = l0 + (l1 - l0) * p;
+        const double l0 = old ? old->level : 0, l1 = new ? new->level : 0, level = l0 + (l1 - l0) * lit;
         const bool was = old && i == a.now, is = new && i - 1 == b.now;
         if (!old || !new || (was == is && old->rows == new->rows && !strcmp(old->text[0], new->text[0]))) {
             const LyricsRow *row = new ? new : old;
@@ -346,7 +368,7 @@ static inline void lyrics_slide(cairo_t *c, const LyricsText *from, const Lyrics
                 lyrics_panel(c, w, h, height, s);
                 cairo_clip(c);
             }
-            lyrics_row(c, row, new ? is : was, old && new ? old->size + (new->size - old->size) * p : row->size,
+            lyrics_row(c, row, new ? is : was, old && new ? old->size + (new->size - old->size) * lit : row->size,
                        w / 2., y, level, s->shade);
             cairo_restore(c);
             continue;
@@ -354,9 +376,9 @@ static inline void lyrics_slide(cairo_t *c, const LyricsText *from, const Lyrics
         // Bold and plain letters, or one row and two, change over. In between
         // both are there in full, or the line would flicker.
         const bool same = old->rows == new->rows;
-        const double size = old->size + (new->size - old->size) * p;
-        lyrics_row(c, old, was, same ? size : old->size, w / 2., y, level * lyrics_share(same ? 2 * (1 - p) : 1 - 1.6 * p), s->shade);
-        lyrics_row(c, new, is, same ? size : new->size, w / 2., y, level * lyrics_share(same ? 2 * p : 1.6 * p - .6), s->shade);
+        const double size = old->size + (new->size - old->size) * lit;
+        lyrics_row(c, old, was, same ? size : old->size, w / 2., y, level * lyrics_share(same ? 2 * (1 - lit) : 1 - 1.6 * lit), s->shade);
+        lyrics_row(c, new, is, same ? size : new->size, w / 2., y, level * lyrics_share(same ? 2 * lit : 1.6 * lit - .6), s->shade);
     }
     if (lyrics_has_sign(to)) lyrics_sign(c, to->state, w - 16, h - 14, 13, .6);
 }

@@ -217,6 +217,10 @@ void exchange(CURL* easy, Case mode) {
     CHECK(!curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, collect));
     CHECK(!curl_easy_setopt(easy, CURLOPT_WRITEDATA, &result));
     CHECK(!curl_easy_setopt(easy, CURLOPT_RANGE, "7-"));
+    // Without the system's certificate file (the build image has none) curl gives up right
+    // after its ClientHello, and stop() below can come before the tunnel has sent that on.
+    CHECK(!curl_easy_setopt(easy, CURLOPT_CAINFO, nullptr));
+    CHECK(!curl_easy_setopt(easy, CURLOPT_CAPATH, nullptr));
     const auto start = Clock::now();
     CHECK(tunnel.configure(easy, proxy, url, [&] {
         return mode == Case::Stall && Clock::now() >= start + 100ms;

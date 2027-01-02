@@ -10,7 +10,7 @@
 #include "lyrics_layout.h"
 #include "view_stats.h"
 
-enum { LYRICS_FADE_MS = 180, LYRICS_SLIDE_MS = 320 };
+enum { LYRICS_FADE_MS = 220, LYRICS_SLIDE_MS = 500 };
 
 typedef struct {
     Display *d;
@@ -127,7 +127,9 @@ static void lyrics_present(LyricsView *l, const LyricsFrame *f, bool full) {
     } else if (!l->underlay) return;
     static const LyricsText nothing;
     const LyricsText *text = f->covered ? &nothing : &l->text;
-    if (memcmp(text, &l->shown, sizeof *text)) {
+    // A line that comes while the last one still moves waits for it, at most this long.
+    const bool wait = l->sliding && now - l->fade_from < LYRICS_SLIDE_MS && lyrics_next(&l->shown, text);
+    if (!wait && memcmp(text, &l->shown, sizeof *text)) {
         lyrics_free_both(d, &l->old);
         l->old = l->picture;
         l->sliding = l->old.words && lyrics_next(&l->shown, text);
@@ -141,7 +143,7 @@ static void lyrics_present(LyricsView *l, const LyricsFrame *f, bool full) {
     if (!full) XRenderComposite(d, PictOpSrc, l->underlay, None, f->back, 0, 0, 0, 0, r.x, r.y, r.w, r.h);
     if (level >= 1) lyrics_free_both(d, &l->old);
     if (l->sliding && level < 1) {
-        Picture moment = lyrics_part(l, f, r, 0, level * level * (3 - 2 * level));
+        Picture moment = lyrics_part(l, f, r, 0, level);
         lyrics_faded(f, moment, r, 1);
         lyrics_free(d, &moment);
     } else {
